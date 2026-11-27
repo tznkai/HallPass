@@ -27,8 +27,9 @@ CI runs exactly these three checks.
 
 ## Boundaries
 
-- No imports from sibling projects. `tests/test_repo_hygiene.py` enforces this for `fluxer_panel`,
-  `fluxer_client`, the source bot and `hallmonitor`.
+- No imports from sibling projects. `tests/test_repo_hygiene.py` enforces this for `fluxer_panel`, the LampPost
+  packages (`lamppost`, `lamppost_fluxer`, `lamppost_sources`, `lamppost_web`, `lamppost_draw`), `fluxer_client`,
+  the source bot and `hallmonitor`.
 - HallPass Console holds no service credentials. Service admin keys live only in HallMonitor.
 - HallMonitor holds no names, contacts or parent links. HallPass Console never sends them to it.
 - Monitor API types are duplicated, never shared. Each project keeps its own copy of any type that crosses the
