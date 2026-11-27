@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Static adapter-name-to-plugin mapping. Adding an adapter is one module plus one line here.
 
-Mirrors fluxer-activity-panel's sources/registry.py. A plugin returns None when its service is not configured.
+Mirrors LampPost's game-source registry. A plugin returns None when its service is not configured.
 """
 
 from __future__ import annotations

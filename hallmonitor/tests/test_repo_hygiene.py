@@ -424,7 +424,10 @@ def _imported_modules(tree: ast.AST) -> list[str]:
 # Built from parts so the source bot's package name never appears as a literal in published files.
 GREEN_OAKS_PACKAGE = "_".join(["green", "oaks", "bot"])
 SIBLING_PROJECT = "hallpass"  # the other project in this repository; neither project imports the other
-FORBIDDEN_TOP_LEVEL = frozenset({"fluxer_panel", "fluxer_client", GREEN_OAKS_PACKAGE, SIBLING_PROJECT})
+FORBIDDEN_TOP_LEVEL = frozenset({
+    "fluxer_panel", "fluxer_client", GREEN_OAKS_PACKAGE, SIBLING_PROJECT,
+    "lamppost", "lamppost_fluxer", "lamppost_sources", "lamppost_web", "lamppost_draw",
+})
 SCANNED_DIRS = ("src", "tests", "tools")
 
 
@@ -464,6 +467,17 @@ def test_sibling_guard_catches_forbidden_imports_in_scanned_dirs_only(tmp_path):
         f"tests/b.py: {SIBLING_PROJECT}",
         "tools/live/c.py: fluxer_client",
     ]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+def test_sibling_guard_forbids_the_lamppost_packages(tmp_path):
+    names = ["lamppost", "lamppost_fluxer", "lamppost_sources", "lamppost_web", "lamppost_draw"]
+    repo = _tracked_repo(tmp_path, {
+        f"src/pkg/{i}.py": f"import {name}.thing\n" for i, name in enumerate(names)
+    })
+    assert sorted(sibling_import_offenders(repo)) == sorted(
+        f"src/pkg/{i}.py: {name}.thing" for i, name in enumerate(names)
+    )
 
 
 def test_reuse_lint_passes():
