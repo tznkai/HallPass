@@ -38,14 +38,15 @@ depend on these settings. `<public_url>` is `HALLPASS_PUBLIC_URL`.
   Console does not end the Authentik session, so the next visit signs the person straight back in. The provider's
   default invalidation flow, `default-provider-invalidation-flow`, has no User Logout stage, so it must be changed to
   `default-invalidation-flow` or another flow that has one.
-- Redirect URIs: the strict redirect URI `<public_url>/auth/callback` (sign-in), and a second one of type Logout,
-  `<public_url>/signed-out`, which the end-session request returns the browser to.
+- Redirect URIs: the strict redirect URI `<public_url>/auth/callback` (sign-in), and a second one,
+  `<public_url>/signed-out`, which the end-session request returns the browser to. In the live check it was registered
+  as type Authorization, and that worked; type Logout was not tried (`docs/authentik-notes.md`).
 - Logout method: Back-channel, with the Logout URI `<public_url>/auth/backchannel-logout`.
 - Authentik's worker must reach `<public_url>/auth/backchannel-logout`. The worker posts the logout token to it, not the
   browser. Delivery is queued. A delivery answered 404 was retried several times, about 30 seconds to 2 minutes apart
   (seen live, `docs/authentik-notes.md`). Copy the Logout URI exactly: a stray character sends every token to a missing
   path. The Logout URI is `<public_url>/auth/backchannel-logout`. Do not enter `<public_url>/signed-out` there: that is
-  the post-logout redirect URI, of type Logout, under Redirect URIs.
+  the post-logout redirect URI, under Redirect URIs.
 
 The endpoint takes only a signed logout token from the provider. It answers 200 once the token is valid and recorded,
 and 400 for anything else, with no body. A body over 16384 bytes is refused with 400 before it is parsed, whether it

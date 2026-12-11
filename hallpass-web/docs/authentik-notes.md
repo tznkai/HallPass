@@ -127,8 +127,10 @@ Part H. H1, H2, H4, H5 and H7 passed; H3 passed after the Logout URI was correct
 research wrong on retries. Each item says what the live run showed.
 
 - **End-session redirect.** The discovery document's `end_session_endpoint` takes `id_token_hint` and
-  `post_logout_redirect_uri`. `post_logout_redirect_uri` needs the hint, and it must match a redirect URI of type
-  Logout. Confirmed (H1): a sign-out at the Console returns the browser to `<public_url>/signed-out`.
+  `post_logout_redirect_uri`, and the URI needs the hint. The research said it must match a redirect URI of type
+  Logout. Not so as a requirement (H1): with `<public_url>/signed-out` registered as a redirect URI of type
+  Authorization, a sign-out at the Console returned the browser there. Type Logout was not tried. Not tried either:
+  whether an unregistered URI is refused.
 - **Invalidation flow.** The end-session request runs the provider's invalidation flow, and that ends the Authentik
   session only when the flow has a User Logout stage. Confirmed (H1, on `default-invalidation-flow`): after the
   sign-out, a visit to the Console asks for sign-in again and Authentik asks for the password.
@@ -165,4 +167,4 @@ research wrong on retries. Each item says what the live run showed.
 - **Logout URI typo.** Seen live (H3, first attempt): the post-logout redirect URI `/signed-out` was entered as the
   Logout URI, with a trailing full stop (`<public_url>/signed-out.`). The worker's `POST /signed-out.` was answered 404,
   and nothing was revoked until the Logout URI was corrected to `/auth/backchannel-logout`. Copy the URI exactly; the
-  the Console access log shows the worker's `POST` and the path it used.
+  Console access log shows the worker's `POST` and the path it used.
