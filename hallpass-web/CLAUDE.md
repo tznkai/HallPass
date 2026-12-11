@@ -11,7 +11,7 @@ Last verified: 2026-11-19
 
 HallPass Console is the registry and authorization web app (FastAPI) in front of Authentik. It records who may use
 which neighbourhood service, and it publishes that desired state for HallMonitor to apply. It holds no
-service credentials. HallMonitor is the sibling project in this monorepo and reads the Console's state over
+service credentials. HallMonitor is the sibling project in this repository and reads the Console's state over
 HTTP only.
 
 ## Checks
@@ -101,8 +101,8 @@ URLs, tokens or message content.
 ## Secrets and publication
 
 - Never read or print any `.env` file. `.env.example` is the only tracked env file.
-- This directory is published as part of the single HallPass repo, built with `git filter-repo`, where `hallpass/`
-  appears as `hallpass-web/`. Tracked files hold no secrets, ids, hostnames, IPs or instance details. Test fixtures
+- This directory is published as part of the single HallPass repo, where it is
+  `hallpass-web/`. Tracked files hold no secrets, ids, hostnames, IPs or instance details. Test fixtures
   use fake values (`"1001"`, `"https://hallpass.invalid"`), and a SteamID64 is built at runtime from parts.
 - The private denylist is `docs/private/hallpass/denylist.txt` in the main checkout. It is gitignored and absent
   in the published repo, so the check skips there. Denylist findings name the path and line only.

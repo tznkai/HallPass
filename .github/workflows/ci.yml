@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 K. Chen
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Root CI of the published HallPass repo. This file exists only at that root (hallpass-repo/ in the monorepo).
+# Root CI of the published HallPass repo. This file exists only at that root.
 # Each project runs the three checks in its README: pytest, ruff and reuse. The root runs reuse over the whole repo.
 name: ci
 
