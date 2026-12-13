@@ -629,6 +629,44 @@ async def test_no_decoy_or_identifier_trait_text_reaches_a_report_or_a_log(env: 
     assert "s3cret-subject" not in shown
 
 
+# The write paths carry the same promise: a trait list holding SSO identifiers never reaches a report or a log.
+PRIVATE_TRAITS = ("sso_identity:prov-1:s3cret-subject", "sso_provider:p", "donor")
+
+
+@pytest.mark.parametrize(("desired", "traits", "ignore_writes", "fail_status", "malformed", "detail"), [
+    pytest.param("allowed", PRIVATE_TRAITS, False, None, False, None, id="add"),
+    pytest.param("suspended", (*PRIVATE_TRAITS, "subadmin"), False, None, False, None, id="remove"),
+    pytest.param("allowed", PRIVATE_TRAITS, True, None, False, "not_applied", id="not_applied"),
+    pytest.param("allowed", PRIVATE_TRAITS, False, 500, False, "http", id="failed_write"),
+    pytest.param("allowed", PRIVATE_TRAITS, False, None, True, "unexpected", id="malformed_write"),
+])
+async def test_no_write_path_puts_the_trait_list_in_a_report_or_a_log(env: Env,
+                                                                      caplog: pytest.LogCaptureFixture,
+                                                                      desired: str, traits: tuple[str, ...],
+                                                                      ignore_writes: bool, fail_status: int | None,
+                                                                      malformed: bool, detail: str | None) -> None:
+    add_user(env.state, "1001", traits=traits)
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    env.hallpass.services[0]["subjects"] = [subject(desired=desired)]
+    env.state.ignore_writes = ignore_writes
+    if fail_status is not None:
+        env.state.fail_next["traits_put"] = fail_status
+    if malformed:
+        env.state.malformed_next.add("traits_put")
+    with caplog.at_level(logging.DEBUG):
+        reports = await run_cycle(env)
+    # the write path ran: a success moved the account, a failure reports its detail
+    if detail is None:
+        assert reports["r1"]["observed"] == desired
+        assert len(_puts(env.state)) == 1
+    else:
+        assert (reports["r1"]["observed"], reports["r1"]["detail"]) == ("error", detail)
+    logged = "".join(JsonFormatter().format(record) for record in caplog.records)
+    shown = repr(_reports(env)) + repr(reports) + logged
+    for identifier in ("s3cret-subject", "sso_identity:prov-1", "sso_provider:p", "donor"):
+        assert identifier not in shown
+
+
 # AC4.2: a rate limit is service-wide --------------------------------------------------------------
 
 async def test_a_rate_limited_write_stops_the_rest_of_the_service_for_this_cycle(env: Env,
