@@ -66,14 +66,15 @@ in the same commit, together with the matching change to each project's wire typ
 
 - Kinds are `SERVICE_KINDS` in `services.py`: `oidc`, `forward_auth`, `game`, `feed`, `trait`. A service's kind is fixed
   at creation. The kind is never sent to HallMonitor, which sees only the slug and the adapter name.
-- `desired.py` `MONITORED_KINDS` (`oidc`, `game`, `trait`) are the kinds sent to HallMonitor. Services on the adapters in
-  `SSO_SUBJECT_ADAPTERS` (`fluxer`, `fluxer_trait`) are sent every person with an Authentik binding, each with an
-  `sso_subject` identity.
+- `desired.py` `MONITORED_KINDS` (`oidc`, `game`, `trait`) are the kinds sent to HallMonitor. Services on the
+  adapters in `SSO_SUBJECT_ADAPTERS` (`fluxer`, `fluxer_trait`) are sent every person with an Authentik binding, each
+  with an `sso_subject` identity.
 - A `trait` service manages one Fluxer trait or flag. It must use adapter `fluxer_trait` and be suspended automatically,
-  and `fluxer_trait` is accepted only on a `trait` service (`services.py` `_checked_pairing`). The Console holds only the
-  service's name. The Fluxer trait or flag is set only in HallMonitor's settings.
-- Adapter names are otherwise free text, with `manual` as the default. `src/hallpass/web/templates/admin/_adapter_names.html`
-  suggests names duplicated from HallMonitor's `registry.py`, and HallMonitor reports an unknown name as `no_adapter`.
+  and `fluxer_trait` is accepted only on a `trait` service (`services.py` `_checked_pairing`). The Console holds only
+  the service's name. The Fluxer trait or flag is set only in HallMonitor's settings.
+- Adapter names are otherwise free text, with `manual` as the default.
+  `src/hallpass/web/templates/admin/_adapter_names.html` suggests names duplicated from HallMonitor's `registry.py`, and
+  HallMonitor reports an unknown name as `no_adapter`.
 
 ## Logging
 
