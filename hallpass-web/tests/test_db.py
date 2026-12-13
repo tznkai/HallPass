@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -200,6 +201,55 @@ async def test_migration_with_a_foreign_key_violation_rolls_back_and_keeps_the_v
     with contextlib.closing(sqlite3.connect(path)) as c:
         assert c.execute("PRAGMA user_version").fetchone()[0] == before
         assert "fk_child" not in _tables(c)
+
+
+_FK_VIOLATION = ("CREATE TABLE fk_parent (id INTEGER PRIMARY KEY) STRICT;"
+                 "CREATE TABLE fk_child (id INTEGER PRIMARY KEY,"
+                 " parent_id INTEGER NOT NULL REFERENCES fk_parent(id)) STRICT;"
+                 "INSERT INTO fk_child (id, parent_id) VALUES (1, 99);")
+
+
+@pytest.mark.parametrize(("bad_sql", "error"), [
+    (_FK_VIOLATION, sqlite3.IntegrityError),
+    ("CREATE TABLE bad(;", sqlite3.OperationalError),
+], ids=["foreign-key-violation", "sql-error"])
+async def test_runner_rolls_back_an_open_transaction_after_a_failed_migration(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_sql: str, error: type[sqlite3.Error]) -> None:
+    path = tmp_path / "hallpass.db"
+    Database.open(path).close()
+    before = dbmod.LATEST_VERSION
+    _add_migrations(monkeypatch, bad_sql)
+
+    # Drive the runner directly: Database.open closes the connection on failure, which would hide a missing rollback.
+    executor = ThreadPoolExecutor(max_workers=1)
+    db = Database(executor.submit(Database._connect, path).result(), executor)
+    try:
+        with pytest.raises(error):
+            executor.submit(db._migrate, path, before, True).result()
+        assert db._conn.in_transaction is False
+        assert db._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert db._conn.execute("PRAGMA user_version").fetchone()[0] == before
+    finally:
+        db.close()
+
+
+async def test_orphan_rows_from_before_the_upgrade_refuse_without_blaming_the_migration(tmp_path: Path) -> None:
+    path = tmp_path / "hallpass.db"
+    _make_db_at(path, 11)
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        # foreign keys are off in the sqlite3 CLI by default, so a hand-run edit can leave this behind
+        c.execute("INSERT INTO hold (person_id, service_id, kind, placed_by, placed_at, reason) "
+                  "VALUES (999, 999, 'admin', NULL, '2026-11-13T00:00:00Z', 'why')")
+        c.commit()
+
+    with pytest.raises(sqlite3.IntegrityError,
+                       match=r"^the database has \d+ foreign key violations after migration 12; "
+                             r"PRAGMA foreign_key_check lists them$"):
+        Database.open(path)
+
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert c.execute("SELECT count(*) FROM hold").fetchone() == (1,)
 
 
 # Identity case (migration 0006) and shared identities (migration 0007) -------------------------------
@@ -472,6 +522,12 @@ def _add_service_references(path: Path) -> None:
                   "VALUES (1, 2, 'admin', NULL, '2026-11-13T00:00:00Z', 'why')")
         c.execute("INSERT INTO desired_state (person_id, service_id, desired, generation, changed_at) "
                   "VALUES (1, 1, 'allowed', 3, '2026-11-13T00:00:00Z')")
+        c.execute("INSERT INTO manual_suspension (person_id, service_id, marked_at, marked_by) "
+                  "VALUES (1, 1, '2026-11-13T00:00:00Z', NULL)")
+        c.execute("INSERT INTO service_report (person_id, service_id, observed, detail, generation, reported_at) "
+                  "VALUES (1, 1, 'allowed', NULL, 3, '2026-11-13T00:00:00Z')")
+        c.execute("INSERT INTO service_unmanaged (service_id, count, reported_at) "
+                  "VALUES (2, 2, '2026-11-13T00:00:00Z')")
         c.commit()
 
 
@@ -496,6 +552,12 @@ async def test_trait_kind_migration_keeps_every_service_and_every_reference_on_a
             (2, "admin")]
         assert await database.run(lambda c: c.execute(
             "SELECT service_id, desired, generation FROM desired_state").fetchall()) == [(1, "allowed", 3)]
+        assert await database.run(lambda c: c.execute(
+            "SELECT person_id, service_id FROM manual_suspension").fetchall()) == [(1, 1)]
+        assert await database.run(lambda c: c.execute(
+            "SELECT person_id, service_id, observed FROM service_report").fetchall()) == [(1, 1, "allowed")]
+        assert await database.run(lambda c: c.execute(
+            "SELECT service_id, count FROM service_unmanaged").fetchall()) == [(2, 2)]
         assert await database.run(lambda c: c.execute("PRAGMA foreign_key_check").fetchall()) == []
     finally:
         database.close()
@@ -526,6 +588,11 @@ async def test_deleting_a_service_still_cascades_after_the_trait_migration(tmp_p
         assert await database.run(lambda c: c.execute("SELECT count(*) FROM entitlement").fetchone()[0]) == 0
         assert await database.run(lambda c: c.execute("SELECT count(*) FROM token").fetchone()[0]) == 0
         assert await database.run(lambda c: c.execute("SELECT count(*) FROM desired_state").fetchone()[0]) == 0
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM manual_suspension").fetchone()[0]) == 0
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM service_report").fetchone()[0]) == 0
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM service_unmanaged").fetchone()[0]) == 1
+        await database.run(lambda c: c.execute("DELETE FROM service WHERE id = 2"))
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM service_unmanaged").fetchone()[0]) == 0
     finally:
         database.close()
 
