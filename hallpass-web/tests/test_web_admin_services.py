@@ -198,9 +198,78 @@ async def test_the_service_form_suggests_the_known_adapter_names_without_enforci
     assert '<datalist id="adapter-names">' in page
     assert '<option value="source_rcon"></option>' in page
     assert '<option value="source_panel"></option>' in page
+    assert '<option value="fluxer_trait"></option>' in page
     assert 'list="adapter-names"' in page
     await create_service_form(env, "unknown-game", "game", adapter="not-a-known-adapter")
     assert await service_for(env, "unknown-game") is not None
+
+
+# AC5.1, AC5.2, AC5.3 through the form ------------------------------------------------------------------------
+
+async def test_the_admin_adds_a_trait_service_on_the_fluxer_trait_adapter(env: Env):
+    await admin_client(env)
+
+    page = (await env.client.get("/admin/services")).text
+    created = await create_service_form(env, "subadmin", "trait", auto=True, adapter="fluxer_trait")
+
+    assert '<option value="trait">' in page
+    assert created.status_code == 303
+    service = await service_for(env, "subadmin")
+    assert (service.kind, service.adapter, service.auto_suspendable) == ("trait", "fluxer_trait", True)
+
+
+@pytest.mark.parametrize("adapter", ["minecraft", "manual", ""])
+async def test_a_trait_service_on_another_adapter_is_refused_on_create_with_the_message(env: Env, adapter: str):
+    await admin_client(env)
+
+    refused = await create_service_form(env, "subadmin", "trait", auto=True, adapter=adapter)
+
+    assert refused.status_code == 400 and text.SERVICE_TRAIT_NEEDS_ADAPTER in refused.text
+    assert await service_for(env, "subadmin") is None
+
+
+async def test_a_trait_service_that_is_not_suspended_automatically_is_refused_on_create(env: Env):
+    await admin_client(env)
+
+    refused = await create_service_form(env, "subadmin", "trait", auto=False, adapter="fluxer_trait")
+
+    assert refused.status_code == 400 and text.SERVICE_TRAIT_NEEDS_SUSPEND in refused.text
+    assert await service_for(env, "subadmin") is None
+
+
+async def test_the_fluxer_trait_adapter_on_a_game_service_is_refused_on_create_with_the_message(env: Env):
+    await admin_client(env)
+
+    refused = await create_service_form(env, "the-ship", "game", auto=True, adapter="fluxer_trait")
+
+    assert refused.status_code == 400 and text.SERVICE_ADAPTER_NEEDS_TRAIT in refused.text
+    assert await service_for(env, "the-ship") is None
+
+
+async def test_an_edit_that_moves_a_trait_service_off_the_adapter_is_refused_with_the_message(env: Env):
+    await admin_client(env)
+    await create_service_form(env, "subadmin", "trait", auto=True, adapter="fluxer_trait")
+    trait = await service_for(env, "subadmin")
+
+    refused = await post_as_admin(env, f"/admin/services/{trait.id}", name="Subadmin", adapter="minecraft",
+                                  url="", auto_suspendable="on")
+
+    assert refused.status_code == 400 and text.SERVICE_TRAIT_NEEDS_ADAPTER in refused.text
+    after = await service_for(env, "subadmin")
+    assert (after.adapter, after.auto_suspendable) == ("fluxer_trait", True)
+
+
+async def test_an_edit_that_puts_the_fluxer_trait_adapter_on_a_non_trait_service_is_refused(env: Env):
+    await admin_client(env)
+    await create_service_form(env, "calendar", "forward_auth", adapter="minecraft")
+    calendar = await service_for(env, "calendar")
+
+    refused = await post_as_admin(env, f"/admin/services/{calendar.id}", name="Calendar", adapter="fluxer_trait",
+                                  url="", auto_suspendable="on")
+
+    assert refused.status_code == 400 and text.SERVICE_ADAPTER_NEEDS_TRAIT in refused.text
+    after = await service_for(env, "calendar")
+    assert (after.adapter, after.auto_suspendable) == ("minecraft", False)
 
 
 async def test_an_unknown_service_id_is_not_found(env: Env):

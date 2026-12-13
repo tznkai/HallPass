@@ -96,6 +96,12 @@ SERVICE_SLUG_INVALID = ("A slug is 1 to 64 lower-case letters and digits, with s
                         "doubled hyphens, because HallMonitor cannot configure a slug that has them.")
 SERVICE_SUSPEND_NEEDS_ADAPTER = ("A service that can be suspended automatically needs an adapter that HallMonitor "
                                  "runs. Choose an adapter, or untick the box for a service that is suspended by hand.")
+SERVICE_TRAIT_NEEDS_ADAPTER = ("A trait service is run by the fluxer_trait adapter in HallMonitor. Set the adapter to "
+                               "fluxer_trait.")
+SERVICE_ADAPTER_NEEDS_TRAIT = ("The fluxer_trait adapter runs only a service of kind trait. Choose another adapter, "
+                               "or create a trait service.")
+SERVICE_TRAIT_NEEDS_SUSPEND = ("HallMonitor adds and removes a trait automatically, so a trait service must be one "
+                               "that can be suspended automatically. Tick the box.")
 # Shown beside the retire button and the identity section: HallMonitor stops managing the pair, and leaves its last
 # applied state in place.
 SERVICE_RETIRE_NOTE = ("Retiring a service stops HallMonitor from managing it, and it leaves the last state it applied "

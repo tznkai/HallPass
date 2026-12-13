@@ -169,6 +169,95 @@ async def test_unknown_service_kind_is_refused(db: Database, admin_id: int) -> N
         await make_service(db, admin_id, kind="ftp")
 
 
+# AC5.1, AC5.2, AC5.3: the trait kind and its adapter pairing ----------------------------------------------
+
+async def test_a_trait_service_on_the_fluxer_trait_adapter_is_stored_with_its_suspend_flag(db: Database,
+                                                                                         admin_id: int) -> None:
+    created = await make_service(db, admin_id, slug="subadmin", kind="trait", adapter="fluxer_trait",
+                                 auto_suspendable=True)
+
+    stored = await db.run(lambda c: services.get_by_slug(c, "subadmin"))
+    assert stored == created
+    assert (stored.kind, stored.adapter, stored.auto_suspendable) == ("trait", "fluxer_trait", True)
+
+
+@pytest.mark.parametrize("adapter", ["minecraft", "fluxer", "manual", "", "  "])
+@pytest.mark.parametrize("auto_suspendable", [True, False])
+async def test_a_trait_service_on_any_other_adapter_is_refused_on_create(db: Database, admin_id: int, adapter: str,
+                                                                        auto_suspendable: bool) -> None:
+    with pytest.raises(services.ServiceRefused) as info:
+        await make_service(db, admin_id, slug="subadmin", kind="trait", adapter=adapter,
+                           auto_suspendable=auto_suspendable)
+
+    assert str(info.value) == text.SERVICE_TRAIT_NEEDS_ADAPTER
+    assert await db.run(lambda c: services.list_services(c, include_retired=True)) == []
+
+
+@pytest.mark.parametrize("kind", ["oidc", "forward_auth", "game", "feed"])
+@pytest.mark.parametrize("auto_suspendable", [True, False])
+async def test_the_fluxer_trait_adapter_on_a_non_trait_service_is_refused_on_create(db: Database, admin_id: int,
+                                                                                   kind: str,
+                                                                                   auto_suspendable: bool) -> None:
+    with pytest.raises(services.ServiceRefused) as info:
+        await make_service(db, admin_id, slug="svc", kind=kind, adapter="fluxer_trait",
+                           auto_suspendable=auto_suspendable)
+
+    assert str(info.value) == text.SERVICE_ADAPTER_NEEDS_TRAIT
+    assert await db.run(lambda c: services.list_services(c, include_retired=True)) == []
+
+
+async def test_a_trait_service_must_be_suspendable_automatically_on_create(db: Database, admin_id: int) -> None:
+    with pytest.raises(services.ServiceRefused) as info:
+        await make_service(db, admin_id, slug="subadmin", kind="trait", adapter="fluxer_trait",
+                           auto_suspendable=False)
+
+    assert str(info.value) == text.SERVICE_TRAIT_NEEDS_SUSPEND
+    assert await db.run(lambda c: services.list_services(c, include_retired=True)) == []
+
+
+@pytest.mark.parametrize("adapter", ["minecraft", "manual", ""])
+@pytest.mark.parametrize("auto_suspendable", [True, False])
+async def test_an_update_cannot_move_a_trait_service_off_the_fluxer_trait_adapter(db: Database, admin_id: int,
+                                                                                adapter: str,
+                                                                                auto_suspendable: bool) -> None:
+    trait = await make_service(db, admin_id, slug="subadmin", kind="trait", adapter="fluxer_trait",
+                               auto_suspendable=True)
+
+    with pytest.raises(services.ServiceRefused) as info:
+        await db.run(lambda c: services.update_service(c, trait.id, name="Sub", adapter=adapter,
+                                                      auto_suspendable=auto_suspendable, url=None,
+                                                      actor_id=admin_id, now=NOW))
+
+    assert str(info.value) == text.SERVICE_TRAIT_NEEDS_ADAPTER
+    stored = await db.run(lambda c: services.get(c, trait.id))
+    assert (stored.adapter, stored.auto_suspendable, stored.name) == ("fluxer_trait", True, "Calendar")
+
+
+async def test_an_update_cannot_untick_automatic_suspension_on_a_trait_service(db: Database, admin_id: int) -> None:
+    trait = await make_service(db, admin_id, slug="subadmin", kind="trait", adapter="fluxer_trait",
+                               auto_suspendable=True)
+
+    with pytest.raises(services.ServiceRefused) as info:
+        await db.run(lambda c: services.update_service(c, trait.id, name="Subadmin", adapter="fluxer_trait",
+                                                      auto_suspendable=False, url=None, actor_id=admin_id, now=NOW))
+
+    assert str(info.value) == text.SERVICE_TRAIT_NEEDS_SUSPEND
+    stored = await db.run(lambda c: services.get(c, trait.id))
+    assert stored.auto_suspendable is True
+
+
+async def test_an_update_cannot_move_a_non_trait_service_onto_the_fluxer_trait_adapter(db: Database,
+                                                                                      admin_id: int,
+                                                                                      calendar: services.Service) -> None:
+    with pytest.raises(services.ServiceRefused) as info:
+        await db.run(lambda c: services.update_service(c, calendar.id, name="Calendar", adapter="fluxer_trait",
+                                                      auto_suspendable=True, url=None, actor_id=admin_id, now=NOW))
+
+    assert str(info.value) == text.SERVICE_ADAPTER_NEEDS_TRAIT
+    stored = await db.run(lambda c: services.get(c, calendar.id))
+    assert (stored.adapter, stored.auto_suspendable) == ("manual", False)
+
+
 async def test_each_mutation_writes_one_decision_row(db: Database, admin_id: int, calendar: services.Service) -> None:
     group_id = await db.run(lambda c: registry.create_group(c, "Family"))
     await db.run(lambda c: services.update_service(c, calendar.id, name="Calendar", adapter="manual",

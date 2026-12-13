@@ -17,7 +17,9 @@ from datetime import datetime
 from hallpass import registry, text
 from hallpass.registry import NoSuchGroup, NoSuchPerson, _iso, log_decision
 
-SERVICE_KINDS = ("oidc", "forward_auth", "game", "feed")
+SERVICE_KINDS = ("oidc", "forward_auth", "game", "feed", "trait")
+TRAIT_KIND = "trait"
+TRAIT_ADAPTER = "fluxer_trait"   # HallMonitor's adapter for Fluxer traits and flags; the only one a trait service runs
 SUBJECT_KINDS = ("type", "group", "person")
 EFFECTS = ("grant", "deny")
 DEFAULT_ADAPTER = "manual"
@@ -92,6 +94,17 @@ def _checked_adapter(adapter: str, auto_suspendable: bool) -> str:
     return clean
 
 
+def _checked_pairing(kind: str, adapter: str, auto_suspendable: bool) -> None:
+    """A trait service runs only on fluxer_trait, fluxer_trait runs only a trait service, and a trait service is always
+    one HallMonitor suspends automatically. `adapter` is the cleaned name."""
+    if kind == TRAIT_KIND and adapter != TRAIT_ADAPTER:
+        raise ServiceRefused(text.SERVICE_TRAIT_NEEDS_ADAPTER)
+    if adapter == TRAIT_ADAPTER and kind != TRAIT_KIND:
+        raise ServiceRefused(text.SERVICE_ADAPTER_NEEDS_TRAIT)
+    if kind == TRAIT_KIND and not auto_suspendable:
+        raise ServiceRefused(text.SERVICE_TRAIT_NEEDS_SUSPEND)
+
+
 def _clean_url(url: str | None) -> str | None:
     clean = (url or "").strip()
     return clean or None
@@ -116,11 +129,12 @@ def create_service(conn: sqlite3.Connection, *, slug: str, name: str, kind: str,
     clean_name = _clean_name(name)
     if kind not in SERVICE_KINDS:
         raise ValueError("unknown service kind")
+    _checked_pairing(kind, _clean_adapter(adapter), auto_suspendable)
+    clean_adapter = _checked_adapter(adapter, auto_suspendable)
     cursor = conn.execute(
         "INSERT INTO service (slug, name, kind, adapter, auto_suspendable, url, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (clean_slug, clean_name, kind, _checked_adapter(adapter, auto_suspendable), int(auto_suspendable),
-         _clean_url(url), _iso(now)),
+        (clean_slug, clean_name, kind, clean_adapter, int(auto_suspendable), _clean_url(url), _iso(now)),
     )
     log_decision(conn, at=now, actor_kind="admin", actor_person_id=actor_id, target_person_id=None,
                  action="service_created", services=[clean_slug], detail={"kind": kind})
@@ -131,10 +145,11 @@ def update_service(conn: sqlite3.Connection, service_id: int, *, name: str, adap
                    url: str | None, actor_id: int, now: datetime) -> Service:
     """Edits the name, adapter, suspend flag and URL. The slug and kind are not editable."""
     current = _required(conn, service_id)
+    _checked_pairing(current.kind, _clean_adapter(adapter), auto_suspendable)
+    clean_adapter = _checked_adapter(adapter, auto_suspendable)
     conn.execute(
         "UPDATE service SET name = ?, adapter = ?, auto_suspendable = ?, url = ? WHERE id = ?",
-        (_clean_name(name), _checked_adapter(adapter, auto_suspendable), int(auto_suspendable), _clean_url(url),
-         service_id),
+        (_clean_name(name), clean_adapter, int(auto_suspendable), _clean_url(url), service_id),
     )
     log_decision(conn, at=now, actor_kind="admin", actor_person_id=actor_id, target_person_id=None,
                  action="service_updated", services=[current.slug])
