@@ -279,6 +279,102 @@ async def test_a_write_the_server_does_not_apply_is_not_applied(env: Env,
     assert _records(caplog, "not_applied")[0].levelno == logging.WARNING
 
 
+# Guards: the account must carry a usable trait list ------------------------------------------------
+
+async def test_a_user_body_without_a_trait_list_is_unexpected_and_never_written(env: Env) -> None:
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    del env.state.users["1001"]["traits"]
+
+    reports = await run_cycle(env)
+
+    assert reports["r1"]["observed"] == "error"
+    assert reports["r1"]["detail"] == "unexpected"
+    assert env.state.writes == []
+
+
+@pytest.mark.parametrize("malformed", ["subadmin", [1]])
+async def test_a_user_body_with_a_malformed_trait_list_is_unexpected_and_never_written(env: Env,
+                                                                                      malformed: Any) -> None:
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    env.state.users["1001"]["traits"] = malformed
+
+    reports = await run_cycle(env)
+
+    assert reports["r1"]["observed"] == "error"
+    assert reports["r1"]["detail"] == "unexpected"
+    assert env.state.writes == []
+
+
+async def test_a_null_trait_list_is_read_as_empty(env: Env) -> None:
+    # Pinned: a null list counts as no traits, so the trait is absent and an allowed desire adds it.
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    env.state.users["1001"]["traits"] = None
+
+    observed = await env.adapter.observe([SSO_SUBJECT])
+    reports = await run_cycle(env)
+
+    assert observed == {"r1": Observed("suspended")}
+    assert reports["r1"]["observed"] == "allowed"
+    assert _puts(env.state) == [{"traits": ["subadmin"]}]
+
+
+# Direct apply and observe: the refusals the loop never reaches ------------------------------------
+
+@pytest.mark.parametrize("desired", ["allowed", "suspended"])
+async def test_apply_refuses_a_disabled_account_for_either_desired_state(env: Env, desired: str) -> None:
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    external_ban(env.state, "1001")
+
+    result = await env.adapter.apply(SSO_SUBJECT, desired)
+
+    assert result == Observed("banned_external")
+    assert env.state.writes == []
+
+
+async def test_apply_reports_unknown_user_when_the_linked_id_has_no_user(env: Env) -> None:
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")   # no add_user: the re-read is a 404
+
+    result = await env.adapter.apply(SSO_SUBJECT, "allowed")
+
+    assert result == Observed("error", "unknown_user")
+    assert env.state.writes == []
+
+
+async def test_apply_reports_no_identity_for_a_subject_with_no_identities(env: Env) -> None:
+    result = await env.adapter.apply(subject_with([]), "allowed")
+
+    assert result == Observed("error", "no_identity")
+    assert env.state.requests == []
+
+
+async def test_apply_rejects_a_desired_value_that_is_not_allowed_or_suspended(env: Env) -> None:
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+
+    with pytest.raises(ValueError):
+        await env.adapter.apply(SSO_SUBJECT, "banned_external")
+    assert env.state.writes == []
+
+
+async def test_observe_reports_unknown_user_when_the_linked_id_has_no_user(env: Env) -> None:
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")   # no add_user
+
+    observed = await env.adapter.observe([SSO_SUBJECT])
+
+    assert observed == {"r1": Observed("error", "unknown_user")}
+
+
+async def test_observe_reports_no_identity_for_a_subject_with_no_identities(env: Env) -> None:
+    observed = await env.adapter.observe([subject_with([])])
+
+    assert observed == {"r1": Observed("error", "no_identity")}
+    assert env.state.requests == []
+
+
 # AC3.1 and AC3.2: other traits are kept -----------------------------------------------------------
 
 KEPT = ("sso", "sso:x", "sso_provider:p", "sso_identity:p:s", "passkey", "donor")
@@ -307,25 +403,30 @@ async def test_a_remove_keeps_the_server_managed_and_unmanaged_traits(env: Env) 
 
 # AC3.3: the write is exactly the current list plus or minus the one trait -------------------------
 
+def _seed_unsorted(env: Env, traits: list[str]) -> None:
+    # add_user sorts its traits, so an unsorted list is assigned directly. A sorting adapter would then fail here.
+    env.state.users["1001"]["traits"] = list(traits)
+
+
 async def test_an_add_sends_the_current_list_plus_the_trait_in_order(env: Env) -> None:
-    add_user(env.state, "1001", traits=KEPT)
+    add_user(env.state, "1001")
     link_sso(env.state, PROVIDER, SUBJECT, "1001")
-    before = list(env.state.users["1001"]["traits"])
+    _seed_unsorted(env, ["sso_provider:p", "zeta", "donor", "sso", "passkey"])
 
     await run_cycle(env)
 
-    assert _puts(env.state) == [{"traits": [*before, "subadmin"]}]
+    assert _puts(env.state) == [{"traits": ["sso_provider:p", "zeta", "donor", "sso", "passkey", "subadmin"]}]
 
 
 async def test_a_remove_sends_the_current_list_minus_the_trait_in_order(env: Env) -> None:
-    add_user(env.state, "1001", traits=(*KEPT, "subadmin"))
+    add_user(env.state, "1001")
     link_sso(env.state, PROVIDER, SUBJECT, "1001")
     env.hallpass.services[0]["subjects"] = [subject(desired="suspended")]
-    before = list(env.state.users["1001"]["traits"])
+    _seed_unsorted(env, ["zeta", "subadmin", "sso", "beta"])
 
     await run_cycle(env)
 
-    assert _puts(env.state) == [{"traits": [t for t in before if t != "subadmin"]}]
+    assert _puts(env.state) == [{"traits": ["zeta", "sso", "beta"]}]
 
 
 # AC3.5: an unconfigured service -------------------------------------------------------------------

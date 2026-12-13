@@ -316,6 +316,11 @@ async def test_a_429_raises_rate_limited_only_when_the_client_opts_in(env: Env) 
         await opted_in.send("GET", "/users/1001")
     assert info.value.reason == "rate_limited"
 
+    default = FluxerAdmin(http=env.http, base_url=ADMIN_URL, key=FLUXER_KEY, sso_provider_id=PROVIDER)
+    env.state.fail_next["user"] = 429   # re-armed: the opted-in call above consumed the first one
+    response = await default.send("GET", "/users/1001")
+    assert response.status_code == 429
+
 
 async def test_a_failed_session_delete_is_an_error_and_the_sessions_stay_active(env: Env) -> None:
     add_user(env.state, "1001")

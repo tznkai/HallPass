@@ -153,7 +153,7 @@ def _put_traits(state: FakeFluxerAdminState, user_id: str, request: httpx.Reques
     if not state.ignore_writes:
         kept = [name.lower() for name in names]
         kept = [name for name in kept if not _server_managed(name)]
-        kept_managed = [trait for trait in user["traits"] if _server_managed(trait)]
+        kept_managed = [trait for trait in (user["traits"] or []) if _server_managed(trait)]   # null reads as empty
         user["traits"] = sorted(set(kept) | set(kept_managed))
     return _json(200, {"user": user})
 
