@@ -145,6 +145,63 @@ async def test_failing_migration_rolls_back_and_keeps_previous_data(tmp_path: Pa
         assert "bad" not in _tables(c)
 
 
+def _add_migrations(monkeypatch: pytest.MonkeyPatch, *sqls: str) -> int:
+    """Append `sqls` after the shipped migrations and return the new latest version."""
+    real = dbmod.load_migrations()
+    n = len(real)
+    extra = [(n + i + 1, sql) for i, sql in enumerate(sqls)]
+    monkeypatch.setattr(dbmod, "load_migrations", lambda: real + extra)
+    monkeypatch.setattr(dbmod, "LATEST_VERSION", n + len(sqls))
+    return n + len(sqls)
+
+
+_PARENT_CHILD = ("CREATE TABLE fk_parent (id INTEGER PRIMARY KEY, x TEXT NOT NULL) STRICT;"
+                 "CREATE TABLE fk_child (id INTEGER PRIMARY KEY,"
+                 " parent_id INTEGER NOT NULL REFERENCES fk_parent(id) ON DELETE CASCADE) STRICT;"
+                 "INSERT INTO fk_parent (id, x) VALUES (1, 'a');"
+                 "INSERT INTO fk_child (id, parent_id) VALUES (1, 1);")
+
+_REBUILD_PARENT = ("CREATE TABLE fk_parent_new (id INTEGER PRIMARY KEY, x TEXT NOT NULL) STRICT;"
+                   "INSERT INTO fk_parent_new (id, x) SELECT id, x FROM fk_parent;"
+                   "DROP TABLE fk_parent;"
+                   "ALTER TABLE fk_parent_new RENAME TO fk_parent;")
+
+
+async def test_migration_that_rebuilds_a_cascade_parent_keeps_its_children(tmp_path: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "hallpass.db"
+    Database.open(path).close()
+    latest = _add_migrations(monkeypatch, _PARENT_CHILD, _REBUILD_PARENT)
+
+    database = Database.open(path)
+    try:
+        assert await database.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == latest
+        assert await database.run(lambda c: c.execute("SELECT id, parent_id FROM fk_child").fetchall()) == [(1, 1)]
+        assert await database.run(lambda c: c.execute("SELECT id, x FROM fk_parent").fetchall()) == [(1, "a")]
+        assert await database.run(lambda c: c.execute("PRAGMA foreign_keys").fetchone()[0]) == 1
+    finally:
+        database.close()
+
+
+async def test_migration_with_a_foreign_key_violation_rolls_back_and_keeps_the_version(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "hallpass.db"
+    Database.open(path).close()
+    before = dbmod.LATEST_VERSION
+    bad = ("CREATE TABLE fk_parent (id INTEGER PRIMARY KEY) STRICT;"
+           "CREATE TABLE fk_child (id INTEGER PRIMARY KEY,"
+           " parent_id INTEGER NOT NULL REFERENCES fk_parent(id)) STRICT;"
+           "INSERT INTO fk_child (id, parent_id) VALUES (1, 99);")
+    _add_migrations(monkeypatch, bad)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        Database.open(path)
+
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        assert c.execute("PRAGMA user_version").fetchone()[0] == before
+        assert "fk_child" not in _tables(c)
+
+
 # Identity case (migration 0006) and shared identities (migration 0007) -------------------------------
 
 def _make_db_at(path: Path, version: int) -> None:

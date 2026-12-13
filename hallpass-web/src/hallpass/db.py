@@ -227,12 +227,23 @@ class Database:
             fsync_dir(path.parent)      # the backup's directory entry must survive a crash before the migration commits
             log_event(log, "db_backup_written", count=pending[0][0])
         for version, sql in pending:
+            # Foreign keys are off while a migration runs, so a table rebuild (create the new table, copy, drop the
+            # old one, rename) does not cascade-delete the rows that reference it. SQLite ignores this pragma inside a
+            # transaction, so it is set before BEGIN. Every key is checked before COMMIT, and a violation rolls the
+            # migration back.
+            self._conn.execute("PRAGMA foreign_keys = OFF")
             try:
-                self._conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {version};\nCOMMIT;")
+                self._conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {version};")
+                violations = self._conn.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise sqlite3.IntegrityError(f"migration {version} leaves {len(violations)} foreign key violations")
+                self._conn.execute("COMMIT")
             except BaseException:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
+            finally:
+                self._conn.execute("PRAGMA foreign_keys = ON")
             log_event(log, "db_migrated", count=version)
 
     async def run[T](self, fn: Callable[[sqlite3.Connection], T]) -> T:
