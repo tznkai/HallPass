@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A fake Fluxer admin API for tests, served through an httpx MockTransport.
 
-It serves exactly the routes the adapter may call, with the shapes recorded in docs/service-notes.md. There are no ban,
-enforcement-decision or flags routes: any request to a path it does not serve is recorded and answered 404, so a
-test can see that the adapter tried one.
+It serves exactly the routes the adapter may call, with the shapes recorded in docs/service-notes.md. Besides the
+sessions routes it also serves the traits write that `fluxer_trait` may call. There are no ban, enforcement-decision
+or flags routes: any request to a path it does not serve is recorded and answered 404, so a test can see that the
+adapter tried one.
 """
 
 from __future__ import annotations
@@ -26,7 +27,14 @@ DECOY_IP = ".".join(["198", "51", "100", "7"])   # built from parts so the file 
 
 USER_PATH = re.compile(r"/v1/admin/users/([0-9]+)")
 SESSIONS_PATH = re.compile(r"/v1/admin/users/([0-9]+)/sessions")
+TRAITS_PATH = re.compile(r"/v1/admin/users/([0-9]+)/traits")
 SSO_PATH = "/v1/admin/sso-identities"
+# Fluxer's server-managed traits: the server sets them, drops them from a write, and keeps the ones already present.
+SERVER_MANAGED_TRAITS = frozenset({"sso", "passkey", "registration_pending_approval", "registration_rejected",
+                                   "dob_deferred", "dob_skipped", "below_minimum_age"})
+SERVER_MANAGED_PREFIXES = ("sso:", "sso_provider:", "sso_identity:")
+MAX_TRAITS = 100
+MAX_TRAIT_LENGTH = 128
 
 
 @dataclass
@@ -39,11 +47,19 @@ class FakeFluxerAdminState:
     fail_next: dict[str, int] = field(default_factory=dict)                   # route name -> status, once each
     malformed_next: set[str] = field(default_factory=set)                     # route names whose next 200 is not JSON
     keep_sessions: bool = False                                               # DELETE answers 200 but ends nothing
+    writes: list[tuple[str, str, Any, str | None]] = field(default_factory=list)  # every non-GET: (method, path, body, audit)
+    ignore_writes: bool = False                                               # a traits PUT answers 200, changes nothing
 
 
-def add_user(state: FakeFluxerAdminState, user_id: str, flags: int = HAS_SESSION_STARTED) -> None:
-    state.users[user_id] = {"id": user_id, "flags": str(flags), "email": DECOY_EMAIL, "last_active_ip": DECOY_IP}
+def add_user(state: FakeFluxerAdminState, user_id: str, flags: int = HAS_SESSION_STARTED,
+             traits: tuple[str, ...] = ()) -> None:
+    state.users[user_id] = {"id": user_id, "flags": str(flags), "email": DECOY_EMAIL, "last_active_ip": DECOY_IP,
+                            "traits": sorted({trait.lower() for trait in traits})}
     state.sessions.setdefault(user_id, [])
+
+
+def _server_managed(name: str) -> bool:
+    return name in SERVER_MANAGED_TRAITS or name.startswith(SERVER_MANAGED_PREFIXES)
 
 
 def link_sso(state: FakeFluxerAdminState, provider_id: str, subject: str, user_id: str) -> None:
@@ -77,11 +93,17 @@ def make_transport(state: FakeFluxerAdminState) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         query = request.url.query.decode("ascii") if request.url.query else ""
         state.requests.append((request.method, f"{request.url.path}?{query}" if query else request.url.path))
+        if request.method != "GET":
+            state.writes.append((request.method, request.url.path, _body_json(request),
+                                 request.headers.get(AUDIT_HEADER)))
         if request.headers.get("authorization") != f"Admin {state.key}":
             return _json(401, {"message": "unauthorized"})
         path = request.url.path
         if request.method == "GET" and path == SSO_PATH:
             return _sso_lookup(state, request)
+        traits_match = TRAITS_PATH.fullmatch(path)
+        if request.method == "PUT" and traits_match:
+            return _put_traits(state, traits_match.group(1), request)
         user_match = USER_PATH.fullmatch(path)
         if request.method == "GET" and user_match:
             return _get_user(state, user_match.group(1))
@@ -95,6 +117,45 @@ def make_transport(state: FakeFluxerAdminState) -> httpx.MockTransport:
         return _json(404, {"message": "not found"})
 
     return httpx.MockTransport(handler)
+
+
+def _body_json(request: httpx.Request) -> Any:
+    try:
+        return json.loads(request.content)
+    except ValueError:
+        return None
+
+
+def _valid_traits_body(body: Any) -> list[str] | None:
+    """The names of a `{"traits": [...]}` write, or None when the body is not in the shape Fluxer accepts."""
+    if not isinstance(body, dict) or set(body) != {"traits"} or not isinstance(body["traits"], list):
+        return None
+    names = body["traits"]
+    if len(names) > MAX_TRAITS:
+        return None
+    if not all(isinstance(name, str) and 1 <= len(name) <= MAX_TRAIT_LENGTH for name in names):
+        return None
+    return names
+
+
+def _put_traits(state: FakeFluxerAdminState, user_id: str, request: httpx.Request) -> httpx.Response:
+    if not request.headers.get(AUDIT_HEADER):
+        return _json(400, {"message": "audit log reason required"})
+    failure = _take_failure(state, "traits_put")
+    if failure is not None:
+        return failure
+    if user_id not in state.users:
+        return _json(404, {"message": "unknown user"})
+    names = _valid_traits_body(_body_json(request))
+    if names is None:
+        return _json(400, {"code": "INVALID_FORM_BODY"})
+    user = state.users[user_id]
+    if not state.ignore_writes:
+        kept = [name.lower() for name in names]
+        kept = [name for name in kept if not _server_managed(name)]
+        kept_managed = [trait for trait in user["traits"] if _server_managed(trait)]
+        user["traits"] = sorted(set(kept) | set(kept_managed))
+    return _json(200, {"user": user})
 
 
 def _take_failure(state: FakeFluxerAdminState, route: str) -> httpx.Response | None:

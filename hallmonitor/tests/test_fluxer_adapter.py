@@ -15,9 +15,10 @@ from typing import Any
 import httpx
 import pytest
 
-from hallmonitor.adapters.base import AdapterError, Observed
+from hallmonitor.adapters.base import SERVICE_WIDE_REASONS, AdapterError, Observed
 from hallmonitor.adapters.context import AdapterContext
 from hallmonitor.adapters.fluxer import DISABLED, FluxerAdapter
+from hallmonitor.adapters.fluxer_admin import FluxerAdmin
 from hallmonitor.adapters.registry import build_adapter
 from hallmonitor.client import MonitorClient
 from hallmonitor.config import Config
@@ -276,6 +277,44 @@ async def test_one_accounts_failed_lookup_does_not_block_another_held_account(en
     assert active_sessions(env.state, "1002") == 0
     assert active_sessions(env.state, "1001") == 1
     assert session_delete_count(env) == 1
+
+
+async def test_a_rate_limit_is_a_service_wide_reason() -> None:
+    assert "rate_limited" in SERVICE_WIDE_REASONS
+
+
+async def test_the_fluxer_adapter_keeps_a_429_as_an_http_error_for_that_subject(env: Env) -> None:
+    # The opt-in is off for this adapter: a 429 stays one account's failure, and the other account still reconciles.
+    other = "00000000-0000-4000-8000-00000000beef"
+    add_user(env.state, "1001")
+    add_user(env.state, "1002")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    link_sso(env.state, PROVIDER, other, "1002")
+    sign_in(env.state, "1001")
+    sign_in(env.state, "1002")
+    env.hallpass.services[0]["subjects"] = [
+        fluxer_subject(ref="r1"),
+        fluxer_subject(ref="r2", identities=[{"kind": "sso_subject", "value": other}]),
+    ]
+    env.state.fail_next["user"] = 429   # the first user lookup is r1's, so only r1 is rate limited
+
+    reports = await run_cycle(env)
+
+    assert reports["r1"]["observed"] == "error"
+    assert reports["r1"]["detail"] == "http"
+    assert reports["r2"]["observed"] == "suspended"
+    assert active_sessions(env.state, "1002") == 0
+
+
+async def test_a_429_raises_rate_limited_only_when_the_client_opts_in(env: Env) -> None:
+    add_user(env.state, "1001")
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    env.state.fail_next["user"] = 429
+    opted_in = FluxerAdmin(http=env.http, base_url=ADMIN_URL, key=FLUXER_KEY, sso_provider_id=PROVIDER,
+                           rate_limited_is_service_wide=True)
+    with pytest.raises(AdapterError) as info:
+        await opted_in.send("GET", "/users/1001")
+    assert info.value.reason == "rate_limited"
 
 
 async def test_a_failed_session_delete_is_an_error_and_the_sessions_stay_active(env: Env) -> None:

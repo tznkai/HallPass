@@ -80,11 +80,13 @@ def user_path(user_id: str, suffix: str = "") -> str:
 class FluxerAdmin:
     """One instance's admin API under one key, and the SSO provider whose subjects identify people."""
 
-    def __init__(self, *, http: httpx.AsyncClient, base_url: str, key: str, sso_provider_id: str) -> None:
+    def __init__(self, *, http: httpx.AsyncClient, base_url: str, key: str, sso_provider_id: str,
+                 rate_limited_is_service_wide: bool = False) -> None:
         self._http = http
         self._base = base_url.rstrip("/")
         self._key = key
         self._provider_id = sso_provider_id
+        self._rate_limited_is_service_wide = rate_limited_is_service_wide
 
     async def send(self, method: str, path: str, *, params: dict[str, str] | None = None, json: Any = None,
                    audit: bool = False) -> httpx.Response:
@@ -100,6 +102,8 @@ class FluxerAdmin:
             raise AdapterError("unreachable") from None
         if response.status_code in (401, 403):
             raise AdapterError("auth")
+        if response.status_code == 429 and self._rate_limited_is_service_wide:
+            raise AdapterError("rate_limited")
         return response
 
     async def user_id(self, subject: Subject) -> str | None:

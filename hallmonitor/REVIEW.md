@@ -26,7 +26,7 @@ as the code they cite.
 
 - `src/hallmonitor/adapters/fluxer.py:67` `return Observed("banned_external")` — a disabled Fluxer account is reported and left alone whatever the desired value, because HallMonitor places no bans and lifts none
 - `src/hallmonitor/adapters/fluxer.py:91` `response = await self._admin.send("DELETE"` — the adapter's only mutating call: it ends the person's sessions, and no ban, enforcement or flags route is ever reached
-- `src/hallmonitor/adapters/fluxer_admin.py:95` `headers[AUDIT_HEADER] = AUDIT_REASON` — the shared request helper sets the audit-log reason only when a write asks for it, and every Fluxer write goes through this one request path
+- `src/hallmonitor/adapters/fluxer_admin.py:97` `headers[AUDIT_HEADER] = AUDIT_REASON` — the shared request helper sets the audit-log reason only when a write asks for it, and every Fluxer write goes through this one request path
 
 ## Adapter registry
 
