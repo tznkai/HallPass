@@ -3,9 +3,9 @@
 """A fake Fluxer admin API for tests, served through an httpx MockTransport.
 
 It serves exactly the routes the adapter may call, with the shapes recorded in docs/service-notes.md. Besides the
-sessions routes it also serves the traits write that `fluxer_trait` may call. There are no ban, enforcement-decision
-or flags routes: any request to a path it does not serve is recorded and answered 404, so a test can see that the
-adapter tried one.
+sessions routes it also serves the traits write and the flags PATCH that `fluxer_trait` may call. There are no ban or
+enforcement-decision routes: any request to a path it does not serve is recorded and answered 404, so a test can see
+that the adapter tried one.
 """
 
 from __future__ import annotations
@@ -18,7 +18,12 @@ from typing import Any
 import httpx
 
 FLUXER_KEY = "k" * 40
+STAFF = 1
+SPAMMER = 1 << 6
+DELETED = 1 << 34
 DISABLED = 1 << 38
+REPORT_BANNED = 1 << 48
+RESTRICTION_FLAGS = DISABLED | DELETED | SPAMMER | REPORT_BANNED
 HAS_SESSION_STARTED = 1 << 39
 AUDIT_HEADER = "X-Audit-Log-Reason"
 # Decoy values a real user object carries. The adapter must never return, log or store them.
@@ -28,6 +33,7 @@ DECOY_IP = ".".join(["198", "51", "100", "7"])   # built from parts so the file 
 USER_PATH = re.compile(r"/v1/admin/users/([0-9]+)")
 SESSIONS_PATH = re.compile(r"/v1/admin/users/([0-9]+)/sessions")
 TRAITS_PATH = re.compile(r"/v1/admin/users/([0-9]+)/traits")
+FLAGS_PATH = re.compile(r"/v1/admin/users/([0-9]+)/flags")
 SSO_PATH = "/v1/admin/sso-identities"
 # Fluxer's server-managed traits: the server sets them, drops them from a write, and keeps the ones already present.
 SERVER_MANAGED_TRAITS = frozenset({"sso", "passkey", "registration_pending_approval", "registration_rejected",
@@ -49,6 +55,8 @@ class FakeFluxerAdminState:
     keep_sessions: bool = False                                               # DELETE answers 200 but ends nothing
     writes: list[tuple[str, str, Any, str | None]] = field(default_factory=list)  # every non-GET: (method, path, body, audit)
     ignore_writes: bool = False                                               # a traits PUT answers 200, changes nothing
+    enforcement_owned: set[str] = field(default_factory=set)                  # user ids whose flag removals answer 409
+    refuse_flags_for: set[str] = field(default_factory=set)                   # user ids whose next flags PATCH answers 400
 
 
 def add_user(state: FakeFluxerAdminState, user_id: str, flags: int = HAS_SESSION_STARTED,
@@ -104,6 +112,9 @@ def make_transport(state: FakeFluxerAdminState) -> httpx.MockTransport:
         traits_match = TRAITS_PATH.fullmatch(path)
         if request.method == "PUT" and traits_match:
             return _put_traits(state, traits_match.group(1), request)
+        flags_match = FLAGS_PATH.fullmatch(path)
+        if request.method == "PATCH" and flags_match:
+            return _patch_flags(state, flags_match.group(1), request)
         user_match = USER_PATH.fullmatch(path)
         if request.method == "GET" and user_match:
             return _get_user(state, user_match.group(1))
@@ -155,6 +166,54 @@ def _put_traits(state: FakeFluxerAdminState, user_id: str, request: httpx.Reques
         kept = [name for name in kept if not _server_managed(name)]
         kept_managed = [trait for trait in (user["traits"] or []) if _server_managed(trait)]   # null reads as empty
         user["traits"] = sorted(set(kept) | set(kept_managed))
+    return _json(200, {"user": user})
+
+
+def _flag_bits(body: Any, field_name: str) -> list[int] | None:
+    """The integers of an `add_flags` or `remove_flags` list, or None when the list is not in the shape Fluxer takes."""
+    values = body.get(field_name, [])
+    if not isinstance(values, list) or len(values) > 64:
+        return None
+    if not all(isinstance(value, str) and re.fullmatch(r"[0-9]+", value) for value in values):
+        return None
+    return [int(value) for value in values]
+
+
+def _patch_flags(state: FakeFluxerAdminState, user_id: str, request: httpx.Request) -> httpx.Response:
+    if not request.headers.get(AUDIT_HEADER):
+        return _json(400, {"message": "audit log reason required"})
+    failure = _take_failure(state, "flags_patch")
+    if failure is not None:
+        return failure
+    if user_id not in state.users:
+        return _json(404, {"message": "unknown user"})
+    body = _body_json(request)
+    if not isinstance(body, dict) or set(body) - {"add_flags", "remove_flags"}:
+        return _json(400, {"code": "INVALID_FORM_BODY"})
+    added = _flag_bits(body, "add_flags")
+    removed = _flag_bits(body, "remove_flags")
+    if added is None or removed is None:
+        return _json(400, {"code": "INVALID_FORM_BODY"})
+    if user_id in state.refuse_flags_for:
+        state.refuse_flags_for.discard(user_id)
+        return _json(400, {"code": "INVALID_FORM_BODY", "message": "INVALID_FORM_BODY",
+                           "errors": [{"path": "add_flags", "message": "FLAG_REQUIRES_ENFORCEMENT_ROUTE",
+                                       "code": "FLAG_REQUIRES_ENFORCEMENT_ROUTE"}]})
+    if any(bit & RESTRICTION_FLAGS for bit in added):
+        return _json(400, {"code": "INVALID_FORM_BODY", "message": "INVALID_FORM_BODY",
+                           "errors": [{"path": "add_flags", "message": "FLAG_REQUIRES_ENFORCEMENT_ROUTE",
+                                       "code": "FLAG_REQUIRES_ENFORCEMENT_ROUTE"}]})
+    if removed and user_id in state.enforcement_owned:
+        return _json(409, {"code": "ENFORCEMENT_DECISION_OWNS_STATE", "message": "ENFORCEMENT_DECISION_OWNS_STATE",
+                           "decision_id": "d-1"})
+    user = state.users[user_id]
+    if not state.ignore_writes:
+        flags = int(user["flags"])
+        for bit in added:
+            flags |= bit
+        for bit in removed:
+            flags &= ~bit
+        user["flags"] = str(flags)
     return _json(200, {"user": user})
 
 

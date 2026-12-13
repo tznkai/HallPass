@@ -30,10 +30,11 @@ as the code they cite.
 
 ## Fluxer trait writes
 
-- `src/hallmonitor/adapters/fluxer_trait.py:67` `if name in SERVER_MANAGED_TRAITS or name.startswith(SERVER_MANAGED_PREFIXES):` — a server-managed trait (`sso`, `passkey`, `premium`, a prefix such as `sso_identity:`) is refused as configuration, so the adapter never writes one
-- `src/hallmonitor/adapters/fluxer_trait.py:43` `FLAG_BITS = {` — the flag allowlist: only STAFF, PARTNER and BUG_HUNTER may be managed; every other flag is a configuration error
-- `src/hallmonitor/adapters/fluxer_trait.py:148` `response = await self._admin.send("PUT"` — the only trait write: the account's current list plus or minus the one trait, sent with the audit reason
-- `src/hallmonitor/adapters/fluxer_trait.py:168` `if self._present(written) != want:` — write-then-verify: the trait is checked on the account the PUT returns, and a disagreement is `not_applied`
+- `src/hallmonitor/adapters/fluxer_trait.py:73` `if name in SERVER_MANAGED_TRAITS or name.startswith(SERVER_MANAGED_PREFIXES):` — a server-managed trait (`sso`, `passkey`, `premium`, a prefix such as `sso_identity:`) is refused as configuration, so the adapter never writes one
+- `src/hallmonitor/adapters/fluxer_trait.py:46` `FLAG_BITS = {` — the flag allowlist: only STAFF, PARTNER and BUG_HUNTER may be managed; every other flag is a configuration error
+- `src/hallmonitor/adapters/fluxer_trait.py:173` `response = await self._admin.send("PUT"` — the only trait write: the account's current list plus or minus the one trait, sent with the audit reason
+- `src/hallmonitor/adapters/fluxer_trait.py:179` `response = await self._admin.send("PATCH"` — the only flag write: one allowlisted bit, as a delta (`add_flags` or `remove_flags`), sent with the audit reason
+- `src/hallmonitor/adapters/fluxer_trait.py:211` `if self._present(written) != want:` — write-then-verify: the trait or bit is checked on the account the write returns, and a disagreement is `not_applied`
 
 The trait list is never logged, stored or reported: it can carry SSO identifiers, so it is held only to compute the check and the write. `fluxer` and `fluxer_trait` share `fluxer_admin.py`, so a change to the shared request path affects both.
 

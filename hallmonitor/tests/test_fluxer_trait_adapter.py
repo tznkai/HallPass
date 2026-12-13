@@ -19,7 +19,7 @@ import pytest
 from hallmonitor.adapters.base import Observed
 from hallmonitor.adapters.context import AdapterContext
 from hallmonitor.adapters.fluxer_admin import FluxerAdmin
-from hallmonitor.adapters.fluxer_trait import FluxerTraitAdapter, Target
+from hallmonitor.adapters.fluxer_trait import FLAG_BITS, FluxerTraitAdapter, Target
 from hallmonitor.adapters.registry import build_adapter
 from hallmonitor.client import MonitorClient
 from hallmonitor.config import Config
@@ -31,6 +31,8 @@ from tests.fake_fluxer_admin import (
     DECOY_EMAIL,
     DECOY_IP,
     FLUXER_KEY,
+    HAS_SESSION_STARTED,
+    STAFF,
     FakeFluxerAdminState,
     add_user,
     external_ban,
@@ -61,7 +63,7 @@ FORBIDDEN_PARTS = ("/sessions", "/ban", "/enforcement")
 @pytest.fixture(autouse=True)
 def only_trait_routes_ever() -> Iterator[None]:
     """Every test: the adapter reaches only the four allowed routes, never a session, ban or enforcement path, and
-    every write carries the audit reason."""
+    every write carries the audit reason. A flag write names exactly one allowlisted bit (AC3.4)."""
     SEEN.clear()
     yield
     for state in SEEN:
@@ -69,8 +71,14 @@ def only_trait_routes_ever() -> Iterator[None]:
             assert any(method == verb and route.fullmatch(path) for verb, route in ALLOWED_ROUTES), \
                 f"fluxer_trait sent a request it may not send: {method} {path}"
             assert not any(part in path for part in FORBIDDEN_PARTS), f"forbidden path: {path}"
-        for _method, _path, _body, audit in state.writes:
+        for method, _path, body, audit in state.writes:
             assert audit == "hallmonitor", "every write must carry the audit reason"
+            if method == "PATCH":
+                assert isinstance(body, dict) and len(body) == 1, f"a flag write has one key: {body!r}"
+                ((field_name, values),) = body.items()
+                assert field_name in ("add_flags", "remove_flags")
+                assert isinstance(values, list) and len(values) == 1 and isinstance(values[0], str)
+                assert int(values[0]) in FLAG_BITS.values(), f"a flag write names one allowlisted bit: {body!r}"
 
 
 @dataclass
@@ -130,6 +138,23 @@ async def run_cycle(env: Env) -> dict[str, dict[str, Any]]:
 
 def _puts(state: FakeFluxerAdminState) -> list[Any]:
     return [body for method, _path, body, _audit in state.writes if method == "PUT"]
+
+
+def _patches(state: FakeFluxerAdminState) -> list[Any]:
+    return [body for method, _path, body, _audit in state.writes if method == "PATCH"]
+
+
+def _flag_adapter(http: httpx.AsyncClient, flag: int = STAFF, service: str = SLUG) -> FluxerTraitAdapter:
+    admin = FluxerAdmin(http=http, base_url=ADMIN_URL, key=FLUXER_KEY, sso_provider_id=PROVIDER,
+                        rate_limited_is_service_wide=True)
+    return FluxerTraitAdapter(admin=admin, target=Target(flag=flag), service=service)
+
+
+@pytest.fixture
+async def flag_env(env: Env) -> Env:
+    """The same service, managing the STAFF flag instead of the trait."""
+    env.adapter = _flag_adapter(env.http)
+    return env
 
 
 def _records(caplog: pytest.LogCaptureFixture, message: str) -> list[logging.LogRecord]:
@@ -529,12 +554,11 @@ def test_a_flag_outside_the_allowlist_is_misconfigured(database: Database, caplo
     assert getattr(_records(caplog, "adapter_misconfigured")[0], FIELDS_ATTR)["reason"] == "flag_not_allowed"
 
 
-def test_an_allowlisted_flag_is_not_supported_until_flag_mode_lands(database: Database,
-                                                                    caplog: pytest.LogCaptureFixture) -> None:
-    settings = {"sso_provider_id": PROVIDER, "flag": "STAFF"}
-    with caplog.at_level(logging.WARNING):
-        assert build_adapter("fluxer_trait", _ctx(database, settings, http=httpx.AsyncClient())) is None
-    assert getattr(_records(caplog, "adapter_misconfigured")[0], FIELDS_ATTR)["reason"] == "flag_not_supported"
+@pytest.mark.parametrize("flag", ["STAFF", "partner", "BUG_HUNTER"])
+def test_an_allowlisted_flag_builds_an_adapter(database: Database, flag: str) -> None:
+    settings = {"sso_provider_id": PROVIDER, "flag": flag}
+    assert isinstance(build_adapter("fluxer_trait", _ctx(database, settings, http=httpx.AsyncClient())),
+                      FluxerTraitAdapter)
 
 
 # AC3.10: the misconfiguration log holds the slug and a reason only ---------------------------------
@@ -666,3 +690,211 @@ async def test_a_rate_limit_in_one_service_does_not_touch_another_service(env: E
     assert reports["r1"]["detail"] == "rate_limited"
     assert reports["r2"]["observed"] == "allowed"
     assert donor_state.users["2001"]["traits"] == ["donor"]
+
+
+# Flag mode -----------------------------------------------------------------------------------------
+
+OTHER_BITS = HAS_SESSION_STARTED | 4 | 8 | (1 << 7)   # none of them is STAFF
+
+
+# AC2.1: an allowed desire sets the bit ------------------------------------------------------------
+
+async def test_an_allowed_user_without_staff_gets_the_bit(flag_env: Env) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+
+    reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["observed"] == "allowed"
+    assert flag_env.state.writes == [("PATCH", "/v1/admin/users/1001/flags", {"add_flags": ["1"]}, "hallmonitor")]
+    assert int(flag_env.state.users["1001"]["flags"]) & STAFF
+
+
+# AC2.2: a suspended desire clears the bit ---------------------------------------------------------
+
+async def test_a_suspended_user_with_staff_loses_the_bit(flag_env: Env) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED | STAFF)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    flag_env.hallpass.services[0]["subjects"] = [subject(desired="suspended")]
+
+    reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["observed"] == "suspended"
+    assert flag_env.state.writes == [("PATCH", "/v1/admin/users/1001/flags", {"remove_flags": ["1"]}, "hallmonitor")]
+    assert not int(flag_env.state.users["1001"]["flags"]) & STAFF
+
+
+# AC2.3: observe reads only the configured bit -----------------------------------------------------
+
+async def test_observe_looks_only_at_the_configured_bit(flag_env: Env) -> None:
+    add_user(flag_env.state, "1001", flags=OTHER_BITS)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+
+    assert await flag_env.adapter.observe([SSO_SUBJECT]) == {"r1": Observed("suspended")}
+
+    flag_env.state.users["1001"]["flags"] = str(OTHER_BITS | STAFF)
+    assert await flag_env.adapter.observe([SSO_SUBJECT]) == {"r1": Observed("allowed")}
+    assert flag_env.state.writes == []
+
+
+# AC2.4: every other bit is unchanged by an apply --------------------------------------------------
+
+@pytest.mark.parametrize("desired", ["allowed", "suspended"])
+async def test_an_apply_changes_only_the_configured_bit(flag_env: Env, desired: str) -> None:
+    before = OTHER_BITS | (STAFF if desired == "suspended" else 0)
+    add_user(flag_env.state, "1001", flags=before)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    flag_env.hallpass.services[0]["subjects"] = [subject(desired=desired)]
+
+    reports = await run_cycle(flag_env)
+
+    after = int(flag_env.state.users["1001"]["flags"])
+    assert reports["r1"]["observed"] == desired
+    assert after & ~STAFF == before & ~STAFF
+    assert bool(after & STAFF) == (desired == "allowed")
+
+
+# AC2.5: Fluxer's refusals are that subject's `refused`; the others continue ------------------------
+
+@pytest.mark.parametrize(("case", "code"), [
+    ("owned", "ENFORCEMENT_DECISION_OWNS_STATE"),
+    ("restricted", "FLAG_REQUIRES_ENFORCEMENT_ROUTE"),
+])
+async def test_a_refused_flag_write_is_refused_and_the_next_subject_is_still_applied(
+        flag_env: Env, caplog: pytest.LogCaptureFixture, case: str, code: str) -> None:
+    state = flag_env.state
+    if case == "owned":   # 409: removing a bit an enforcement decision owns
+        add_user(state, "1001", flags=HAS_SESSION_STARTED | STAFF)
+        state.enforcement_owned.add("1001")
+        first_desired = "suspended"
+    else:                 # 400 nested: adding the bit is refused for this account
+        add_user(state, "1001", flags=HAS_SESSION_STARTED)
+        state.refuse_flags_for.add("1001")
+        first_desired = "allowed"
+    add_user(state, "1002", flags=HAS_SESSION_STARTED)
+    link_sso(state, PROVIDER, SUBJECT, "1001")
+    link_sso(state, PROVIDER, OTHER, "1002")
+    flag_env.hallpass.services[0]["subjects"] = [
+        subject(ref="r1", desired=first_desired),
+        subject(ref="r2", identities=[{"kind": "sso_subject", "value": OTHER}]),
+    ]
+
+    with caplog.at_level(logging.WARNING):
+        reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["observed"] == "error" and reports["r1"]["detail"] == "refused"
+    assert reports["r2"]["observed"] == "allowed"
+    assert int(state.users["1002"]["flags"]) & STAFF
+    assert len(_patches(state)) == 2
+    records = _records(caplog, "flag_refused")
+    assert len(records) == 1
+    fields = getattr(records[0], FIELDS_ATTR)
+    assert fields["code"] == code
+    assert "decision_id" not in fields
+    assert "d-1" not in JsonFormatter().format(records[0])
+
+
+# AC2.6: a flag write the server does not show is not_applied --------------------------------------
+
+async def test_a_flag_write_the_server_does_not_apply_is_not_applied(flag_env: Env,
+                                                                     caplog: pytest.LogCaptureFixture) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    flag_env.state.ignore_writes = True
+
+    with caplog.at_level(logging.WARNING):
+        reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["observed"] == "error"
+    assert reports["r1"]["detail"] == "not_applied"
+    records = _records(caplog, "not_applied")
+    assert len(records) == 1
+    assert getattr(records[0], FIELDS_ATTR)["outcome"] == "flag_disagrees"
+
+
+# AC3.4: a flag write names exactly the configured bit ---------------------------------------------
+
+async def test_a_partner_flag_write_sends_only_the_partner_bit(env: Env) -> None:
+    env.adapter = _flag_adapter(env.http, flag=4)
+    add_user(env.state, "1001", flags=HAS_SESSION_STARTED)
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+
+    reports = await run_cycle(env)
+
+    assert reports["r1"]["observed"] == "allowed"
+    assert _patches(env.state) == [{"add_flags": ["4"]}]
+
+
+# AC4.2: a rate limit on a flag write or read is service-wide --------------------------------------
+
+async def test_a_rate_limited_flag_write_stops_the_rest_of_the_service(flag_env: Env,
+                                                                       caplog: pytest.LogCaptureFixture) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED)
+    add_user(flag_env.state, "1002", flags=HAS_SESSION_STARTED)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    link_sso(flag_env.state, PROVIDER, OTHER, "1002")
+    flag_env.hallpass.services[0]["subjects"] = [
+        subject(ref="r1"), subject(ref="r2", identities=[{"kind": "sso_subject", "value": OTHER}])]
+    flag_env.state.fail_next["flags_patch"] = 429
+
+    with caplog.at_level(logging.WARNING):
+        reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["observed"] == "error" and reports["r1"]["detail"] == "rate_limited"
+    assert reports["r2"]["observed"] == "error" and reports["r2"]["detail"] == "rate_limited"
+    assert len(_records(caplog, "apply_skipped")) == 1
+    assert len(_patches(flag_env.state)) == 1
+    assert not int(flag_env.state.users["1002"]["flags"]) & STAFF
+
+
+async def test_a_rate_limited_flag_observe_reports_every_subject_as_rate_limited(flag_env: Env) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED)
+    add_user(flag_env.state, "1002", flags=HAS_SESSION_STARTED)
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    link_sso(flag_env.state, PROVIDER, OTHER, "1002")
+    flag_env.hallpass.services[0]["subjects"] = [
+        subject(ref="r1"), subject(ref="r2", identities=[{"kind": "sso_subject", "value": OTHER}])]
+    flag_env.state.fail_next["user"] = 429
+
+    reports = await run_cycle(flag_env)
+
+    assert reports["r1"]["detail"] == "rate_limited"
+    assert reports["r2"]["detail"] == "rate_limited"
+    assert flag_env.state.writes == []
+
+
+# AC2.5 (refusal detection): any other answer to a flag write is an http error, never a refusal ----
+
+def _answering(state: FakeFluxerAdminState, status: int, content: bytes) -> httpx.MockTransport:
+    """The fake, except that a flags PATCH answers `status` and `content`. The fake still records the write."""
+    fake = make_fluxer_transport(state)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = fake.handler(request)
+        if request.method != "PATCH":
+            return answer
+        return httpx.Response(status, content=content, headers={"content-type": "application/json"})
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize(("status", "content"), [
+    (400, b'{"code": "INVALID_FORM_BODY", "errors": [{"path": "add_flags", "code": "SOMETHING_ELSE"}]}'),
+    (409, b'{"code": "SOMETHING_ELSE"}'),
+    (400, b"<html>not json</html>"),
+    (400, b"[1, 2]"),
+])
+async def test_a_flag_answer_that_is_not_a_refusal_is_an_http_error(env: Env, caplog: pytest.LogCaptureFixture,
+                                                                    status: int, content: bytes) -> None:
+    add_user(env.state, "1001", flags=HAS_SESSION_STARTED)
+    link_sso(env.state, PROVIDER, SUBJECT, "1001")
+    env.state.ignore_writes = True   # the refused write changes nothing on the real server either
+    async with httpx.AsyncClient(transport=_answering(env.state, status, content)) as http:
+        env.adapter = _flag_adapter(http)
+        with caplog.at_level(logging.WARNING):
+            reports = await run_cycle(env)
+
+    assert reports["r1"]["observed"] == "error"
+    assert reports["r1"]["detail"] == "http"
+    assert len(_patches(env.state)) == 1
+    assert _records(caplog, "flag_refused") == []
