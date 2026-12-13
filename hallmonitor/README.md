@@ -98,9 +98,9 @@ matters:
 - **From `observe`**, any `AdapterError` fails every subject of the service with that reason. A transport error
   becomes `unreachable`, and any other exception `adapter_failed`. To fail one subject only, return
   `Observed("error", reason)` for it and carry on, as `fluxer.py` does.
-- **From `apply`**, the reasons `auth`, `rate_limited`, `timeout` and `unreachable` are service-wide: they stop that service's
-  remaining applies, and each later subject that needed an apply gets that reason. Any other reason stays with its
-  subject.
+- **From `apply`**, the reasons `auth`, `rate_limited`, `timeout` and `unreachable` are service-wide: they stop that
+  service's remaining applies, and each later subject that needed an apply gets that reason. Any other reason stays
+  with its subject.
 
 `Capabilities` records what the adapter can do: `suspend`, `restore`, `read_state`, and `removes_connected` for
 whether a suspension disconnects a player who is online. It is a declaration: the loop does not read it, so keep it

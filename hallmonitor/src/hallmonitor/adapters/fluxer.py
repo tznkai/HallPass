@@ -8,8 +8,8 @@ A Fluxer hold is three things, and this adapter does only the last one:
   3. this adapter ends the person's Fluxer sessions, the only mutating call (DELETE .../sessions).
 
 Restoring needs no call: the Console puts the person back in the group. The paths and shapes come from
-docs/service-notes.md (Fluxer Admin API and Design changes). Fluxer traits and flags are the `fluxer_trait` adapter's, never this one's.
-"""
+docs/service-notes.md (Fluxer Admin API and Design changes). Fluxer traits and flags are the `fluxer_trait`
+adapter's, never this one's."""
 
 from __future__ import annotations
 

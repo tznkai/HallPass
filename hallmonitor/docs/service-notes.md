@@ -75,25 +75,30 @@ instance:
 - Rate limits are 200 per minute for lookups and 100 per minute for user modification. A 429 is `rate_limited`, which is
   service-wide for this adapter only.
 
-Server-managed traits, which the adapter refuses as configuration (`adapter_misconfigured`): `sso`, `sso:*`,
-`sso_provider:*`, `sso_identity:*`, `passkey`, `premium`, `dob_deferred`, `dob_skipped`, `below_minimum_age`,
-`registration_pending_approval` and `registration_rejected`.
+Server-managed traits, which the adapter refuses as configuration: `sso`, `sso:*`, `sso_provider:*`, `sso_identity:*`,
+`passkey`, `premium`, `dob_deferred`, `dob_skipped`, `below_minimum_age`, `registration_pending_approval` and
+`registration_rejected`. A refused setting builds no adapter. HallMonitor logs `adapter_misconfigured` with the reason
+(`trait_server_managed`, `flag_not_allowed`, `trait_and_flag`, `no_trait_or_flag`, `trait_length`, `trait_unprintable`),
+and the service's subjects report `error` with the detail `no_adapter`.
 
 Flag allowlist: STAFF (1), PARTNER (4) and BUG_HUNTER (8). Any other flag is refused as configuration. PROFILE_HIDDEN is
-the member's own privacy setting, so HallMonitor never sets it. LIMIT_EXEMPT is undocumented, so it is excluded. DISABLED
-is an enforcement route's bit and is never written here.
+the member's own privacy setting, so HallMonitor never sets it. LIMIT_EXEMPT is undocumented, so it is excluded.
+DISABLED is an enforcement route's bit and is never written here.
 
 Concurrency: the traits PUT has no version precondition. A hand edit made in Fluxer's admin UI in the same moment can be
 lost. The next cycle repairs HallMonitor's own trait.
 
-Load: per bound person per cycle, one lookup and one user GET (both in the 200-per-minute lookup bucket), plus one write
-only when the value disagrees (100-per-minute bucket). A first rollout over many people may take several cycles, and
-`rate_limited` makes that orderly.
+Load: each bound person with a Fluxer sign-in costs one lookup and one user GET per cycle, both in the 200-per-minute
+lookup bucket. A `fluxer_user_id` override skips the lookup. A person with no identity costs no call, and a person with
+no Fluxer sign-in yet costs only the lookup. When a person's value disagrees, `apply` runs and repeats the lookup
+(unless overridden) and the user GET before it writes. The write is one more call, in the 100-per-minute bucket,
+and it happens only if the re-read still disagrees. A first rollout, where most people change, roughly doubles the
+lookup-bucket load for that cycle. It may take several cycles, and `rate_limited` makes that orderly.
 
 Rollout order:
 
-1. Add the ACLs to the admin key: `user:lookup` (the `fluxer` adapter needs it too), plus `user:update:traits` for a trait service or
-   `user:update:flags` for a flag service.
+1. Add the ACLs to the admin key: `user:lookup` (the `fluxer` adapter needs it too), plus `user:update:traits` for a
+   trait service or `user:update:flags` for a flag service.
 2. Create the trait service in the Console (kind `trait`, adapter `fluxer_trait`, suspended automatically), and its
    grants (for example, a type grant to adults).
 3. Review its desired state in the Console.
@@ -106,8 +111,8 @@ instance's build.
 
 1. A traits PUT that omits the `sso*` traits leaves them in place.
    Result: <not yet recorded>
-2. A flags PATCH does not end the user's sessions. The source says it does not; confirm on the instance. Operators do not
-   configure a flag service until this is recorded (rollout step 4).
+2. A flags PATCH does not end the user's sessions. The source says it does not; confirm on the instance. Operators do
+   not configure a flag service until this is recorded (rollout step 4).
    Result: <not yet recorded>
 3. A trait not listed in the limit config's `traitDefinitions` is accepted and matched by a limit rule.
    Result: <not yet recorded>

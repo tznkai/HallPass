@@ -47,9 +47,9 @@ rule: contiguous `NNNN_*.sql` versions, add a file and never edit a shipped one.
 
 - **Opinionated: allowlist first.** Where a game has an allowlist, the adapter controls it; a ban list is the
   fallback for games without one. A ban-first approach is not a setting and needs adapter changes (README).
-- `src/hallmonitor/adapters/registry.py` is the one adapter-name-to-plugin map (`manual`, `fluxer`, `fluxer_trait`, `minecraft`,
-  `palworld`, `valheim`, `source_rcon`, `source_panel`). Adding an adapter is one module plus one line there. A plugin
-  returns None when its service is unconfigured, and its subjects report `no_adapter`.
+- `src/hallmonitor/adapters/registry.py` is the one adapter-name-to-plugin map (`manual`, `fluxer`, `fluxer_trait`,
+  `minecraft`, `palworld`, `valheim`, `source_rcon`, `source_panel`). Adding an adapter is one module plus one line
+  there. A plugin returns None when its service is unconfigured, and its subjects report `no_adapter`.
 - The protocol is `adapters/base.py`: `observe`, `apply`, `unmanaged_count`, observed states `allowed`, `suspended`,
   `unsupported`, `banned_external`, `error`. The loop never applies to `unsupported`, `banned_external` or `error`.
 - A failure with a service-wide reason (`auth`, `rate_limited`, `timeout`, `unreachable`) stops that service's remaining
@@ -67,9 +67,10 @@ rule: contiguous `NNNN_*.sql` versions, add a file and never edit a shipped one.
   manages one trait (a traits PUT of the current list plus or minus that trait) or one allowlisted flag (STAFF,
   PARTNER or BUG_HUNTER, by a flags PATCH delta). It refuses server-managed traits (`sso`, `sso:*`, `sso_provider:*`,
   `sso_identity:*`, `passkey`, `premium`, `dob_deferred`, `dob_skipped`, `below_minimum_age`,
-  `registration_pending_approval`, `registration_rejected`) and any other flag as configuration
-  (`adapter_misconfigured`). It never calls sessions, ban or enforcement routes, verifies every write (`not_applied`),
-  reports a Fluxer refusal of a flag change as `refused`, and never logs the trait list. Settings:
+  `registration_pending_approval`, `registration_rejected`) and any other flag as configuration: HallMonitor logs
+  `adapter_misconfigured` with the reason, and the service's subjects report `error` with the detail `no_adapter`.
+  It never calls sessions, ban or enforcement routes, verifies every write (`not_applied`), reports a Fluxer refusal of
+  a flag change as `refused`, and never logs the trait list. Settings:
   `HM_SERVICE_<SLUG>__SSO_PROVIDER_ID` plus exactly one of `__TRAIT` or `__FLAG`; the admin URL and key are shared with
   `fluxer`. Both Fluxer adapters share `adapters/fluxer_admin.py`.
 - **Identity allowlists.** Every identity passes an allowlist before any command or file line is built from it:
