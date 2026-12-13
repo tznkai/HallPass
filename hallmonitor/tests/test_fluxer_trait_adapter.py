@@ -90,7 +90,8 @@ class Env:
     client: MonitorClient
 
 
-def subject(desired: str = "allowed", ref: str = "r1", identities: list[dict[str, str]] | None = None) -> dict[str, Any]:
+def subject(desired: str = "allowed", ref: str = "r1",
+            identities: list[dict[str, str]] | None = None) -> dict[str, Any]:
     if identities is None:
         identities = [{"kind": "sso_subject", "value": SUBJECT}]
     return {"ref": ref, "identities": identities, "desired": desired, "generation": 2}
@@ -205,7 +206,8 @@ async def test_observe_reports_allowed_for_a_stored_mixed_case_trait_and_suspend
     add_user(env.state, "1002")
     link_sso(env.state, PROVIDER, SUBJECT, "1001")
     link_sso(env.state, PROVIDER, OTHER, "1002")
-    env.state.users["1001"]["traits"] = ["SubAdmin"]   # stored in another case: observe still compares case-insensitively
+    # stored in another case: observe still compares case-insensitively
+    env.state.users["1001"]["traits"] = ["SubAdmin"]
     other = subject_with([Identity("sso_subject", OTHER)], ref="r2")
 
     observed = await env.adapter.observe([SSO_SUBJECT, other])
