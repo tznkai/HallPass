@@ -44,7 +44,78 @@ Run 2026-11-13 with `tools/live/fluxer_check.py` against a dedicated test accoun
     returned the right Fluxer user. Both query parameters are required (subject alone -> 400). It needs `user:lookup`.
 - **ACLs.** `GET /v1/admin/api-keys` -> 403 for this key, so the key's own ACL list is not visible through it.
   With the design change below the key needs `user:lookup`, `user:list_sessions` and `user:update_flags`
-  (Fluxer files session termination under `update_flags`).
+  (Fluxer files session termination under `update_flags`). A key for `fluxer_trait` services also needs
+  `user:update:traits` (for a trait) or `user:update:flags` (for a flag); see the next subsection.
+
+### Traits and flags (fluxer_trait)
+
+The `fluxer_trait` adapter makes one Fluxer user trait, or one allowlisted flag, present for each bound person the
+Console allows, and absent otherwise. It is configured per service with `SSO_PROVIDER_ID` and exactly one of `TRAIT` or
+`FLAG`. Its routes and ACLs:
+
+| Route | ACL | Used for |
+| --- | --- | --- |
+| `GET /v1/admin/sso-identities?provider_id=<provider id>&subject=<subject>` | `user:lookup` | the person's Fluxer user id |
+| `GET /v1/admin/users/{id}` | `user:lookup` | the DISABLED bit, and the current traits or flags |
+| `PUT /v1/admin/users/{id}/traits` | `user:update:traits` | the current list, plus or minus the one trait |
+| `PATCH /v1/admin/users/{id}/flags` | `user:update:flags` | one bit, as `add_flags` or `remove_flags` |
+
+Every write carries `X-Audit-Log-Reason: hallmonitor`. The adapter never calls the sessions, ban or enforcement routes.
+
+Facts settled from the Fluxer source (`fluxerapp/fluxer`, commit 52406d1), which the live checks below confirm on the
+instance:
+
+- GET user returns `{"users": [user]}`, with `traits` as a sorted list of strings and `flags` as a decimal string.
+- The traits PUT is a full replace of the non-managed traits. It lowercases the names, drops server-managed names from
+  the body and keeps the ones already on the account. It takes at most 100 entries of 1 to 128 characters and returns
+  `{"user": user}`.
+- The flags PATCH takes `add_flags` and `remove_flags` as decimal strings and returns `{"user": user}`. It refuses a
+  restriction flag with 400 (nested `errors[].code` `FLAG_REQUIRES_ENFORCEMENT_ROUTE`), and an enforcement-owned removal
+  with 409 `ENFORCEMENT_DECISION_OWNS_STATE`. The adapter reports either as `refused`. Its code does not end sessions.
+- Rate limits are 200 per minute for lookups and 100 per minute for user modification. A 429 is `rate_limited`, which is
+  service-wide for this adapter only.
+
+Server-managed traits, which the adapter refuses as configuration (`adapter_misconfigured`): `sso`, `sso:*`,
+`sso_provider:*`, `sso_identity:*`, `passkey`, `premium`, `dob_deferred`, `dob_skipped`, `below_minimum_age`,
+`registration_pending_approval` and `registration_rejected`.
+
+Flag allowlist: STAFF (1), PARTNER (4) and BUG_HUNTER (8). Any other flag is refused as configuration. PROFILE_HIDDEN is
+the member's own privacy setting, so HallMonitor never sets it. LIMIT_EXEMPT is undocumented, so it is excluded. DISABLED
+is an enforcement route's bit and is never written here.
+
+Concurrency: the traits PUT has no version precondition. A hand edit made in Fluxer's admin UI in the same moment can be
+lost. The next cycle repairs HallMonitor's own trait.
+
+Load: per bound person per cycle, one lookup and one user GET (both in the 200-per-minute lookup bucket), plus one write
+only when the value disagrees (100-per-minute bucket). A first rollout over many people may take several cycles, and
+`rate_limited` makes that orderly.
+
+Rollout order:
+
+1. Add the ACLs to the admin key: `user:lookup` (the `fluxer` adapter needs it too), plus `user:update:traits` for a trait service or
+   `user:update:flags` for a flag service.
+2. Create the trait service in the Console (kind `trait`, adapter `fluxer_trait`, suspended automatically), and its
+   grants (for example, a type grant to adults).
+3. Review its desired state in the Console.
+4. Record live checks 1, 3 and 5 below in this file, and check 2 too for a flag service, and check 4 for a STAFF flag
+   service.
+5. Only then set the HallMonitor settings (`SSO_PROVIDER_ID` and `TRAIT` or `FLAG`) and restart HallMonitor.
+
+Live checks before enabling. Each `Result:` line stays a placeholder until a run records it, with the date and the
+instance's build.
+
+1. A traits PUT that omits the `sso*` traits leaves them in place.
+   Result: <not yet recorded>
+2. A flags PATCH does not end the user's sessions. The source says it does not; confirm on the instance. Operators do not
+   configure a flag service until this is recorded (rollout step 4).
+   Result: <not yet recorded>
+3. A trait not listed in the limit config's `traitDefinitions` is accepted and matched by a limit rule.
+   Result: <not yet recorded>
+4. What the STAFF bit does on an account without admin ACLs.
+   Result: <not yet recorded>
+5. The ACL names on the instance's admin key page match `user:update:traits` and `user:update:flags`, and the
+   session-ending ACL recorded above as `user:update_flags` is still what that route needs.
+   Result: <not yet recorded>
 
 ## Fluxer SSO
 
@@ -83,7 +154,8 @@ Run 2026-11-13: Fluxer SSO against an Authentik OIDC provider over HTTPS, with "
   Restoring needs no Fluxer call: the Console puts the person back in the group and they sign in again. HallMonitor
   reports `suspended` once the sessions are ended and `allowed` when no hold applies; it never sets or reads the
   DISABLED bit as its own state. The key drops `user:temp_ban` and `enforcement:view`, and keeps
-  `user:update_flags` only because session termination requires it.
+  `user:update_flags` only because session termination requires it. A key used for flag services also needs
+  `user:update:flags`, and one used for trait services needs `user:update:traits`.
 - **Per-account failures stay per account.** An `http` or `unexpected` failure on one Fluxer account reports only that
   subject as `error`; `auth` and `unreachable` still fail every Fluxer subject, since the key or the instance is the
   cause.

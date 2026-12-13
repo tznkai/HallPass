@@ -98,7 +98,7 @@ matters:
 - **From `observe`**, any `AdapterError` fails every subject of the service with that reason. A transport error
   becomes `unreachable`, and any other exception `adapter_failed`. To fail one subject only, return
   `Observed("error", reason)` for it and carry on, as `fluxer.py` does.
-- **From `apply`**, the reasons `auth`, `timeout` and `unreachable` are service-wide: they stop that service's
+- **From `apply`**, the reasons `auth`, `rate_limited`, `timeout` and `unreachable` are service-wide: they stop that service's
   remaining applies, and each later subject that needed an apply gets that reason. Any other reason stays with its
   subject.
 
@@ -139,7 +139,10 @@ true for what the adapter does.
 The existing adapters show the patterns: `minecraft.py` (RCON whitelist), `palworld.py` (REST bans with a ban file
 read back), `valheim.py` (a permitted list edited through `pterodactyl.py`), `source_rcon.py` (RCON bans),
 `source_panel.py` (console bans through Pterodactyl, with the ban file read back) and `fluxer.py` (an HTTP admin API
-that places no bans and keeps one subject's failure to that subject inside `observe`).
+that places no bans and keeps one subject's failure to that subject inside `observe`). `fluxer_trait.py` manages one
+Fluxer trait or allowlisted flag per service through the same `fluxer_admin.py` client. Its settings are
+`SSO_PROVIDER_ID` plus exactly one of `TRAIT` or `FLAG`, and its key needs `user:lookup` with `user:update:traits` or
+`user:update:flags`. Its rollout order and live checks are in `docs/service-notes.md`.
 
 ## Publication
 

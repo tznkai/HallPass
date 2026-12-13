@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # HallMonitor
 
-Last verified: 2026-11-19
+Last verified: 2026-12-13
 
 ## Purpose
 
@@ -47,20 +47,31 @@ rule: contiguous `NNNN_*.sql` versions, add a file and never edit a shipped one.
 
 - **Opinionated: allowlist first.** Where a game has an allowlist, the adapter controls it; a ban list is the
   fallback for games without one. A ban-first approach is not a setting and needs adapter changes (README).
-- `src/hallmonitor/adapters/registry.py` is the one adapter-name-to-plugin map (`manual`, `fluxer`, `minecraft`,
+- `src/hallmonitor/adapters/registry.py` is the one adapter-name-to-plugin map (`manual`, `fluxer`, `fluxer_trait`, `minecraft`,
   `palworld`, `valheim`, `source_rcon`, `source_panel`). Adding an adapter is one module plus one line there. A plugin
   returns None when its service is unconfigured, and its subjects report `no_adapter`.
 - The protocol is `adapters/base.py`: `observe`, `apply`, `unmanaged_count`, observed states `allowed`, `suspended`,
   `unsupported`, `banned_external`, `error`. The loop never applies to `unsupported`, `banned_external` or `error`.
-- A failure with a service-wide reason (`auth`, `timeout`, `unreachable`) stops that service's remaining applies; any
-  other failure stays with its subject.
+- A failure with a service-wide reason (`auth`, `rate_limited`, `timeout`, `unreachable`) stops that service's remaining
+  applies; any other failure stays with its subject. `rate_limited` comes from a Fluxer 429 and only `fluxer_trait`
+  raises it (service-wide, from observe or apply). The `fluxer` adapter still treats a 429 as that subject's `http`.
 - **Ban ownership.** HallMonitor lifts only bans it placed. Every ban it places is recorded in `own.py`
   (`own_suspension`); a listed ban with no own record is `banned_external`, and restore never unbans or `removeid`s
   without that record. A Minecraft subject with several names is `banned_external` only when every name is banned;
   otherwise it carries the detail `partly_banned`, and apply touches only the unbanned names, never pardoning a banned
   one. Valheim is the exception: it never writes the ban list, and its own records only time its restart rule. They do
   not decide ownership, because the permitted list is the Console's to control, like the Minecraft whitelist. Fluxer
-  places and lifts no bans at all: its only mutation is ending sessions, and a disabled account is `banned_external`.
+  places and lifts no bans; its only mutation is ending sessions; a disabled account is `banned_external`; it never
+  touches flags.
+- **Fluxer traits and flags.** `fluxer_trait` is the only adapter that writes Fluxer account data. Per service it
+  manages one trait (a traits PUT of the current list plus or minus that trait) or one allowlisted flag (STAFF,
+  PARTNER or BUG_HUNTER, by a flags PATCH delta). It refuses server-managed traits (`sso`, `sso:*`, `sso_provider:*`,
+  `sso_identity:*`, `passkey`, `premium`, `dob_deferred`, `dob_skipped`, `below_minimum_age`,
+  `registration_pending_approval`, `registration_rejected`) and any other flag as configuration
+  (`adapter_misconfigured`). It never calls sessions, ban or enforcement routes, verifies every write (`not_applied`),
+  reports a Fluxer refusal of a flag change as `refused`, and never logs the trait list. Settings:
+  `HM_SERVICE_<SLUG>__SSO_PROVIDER_ID` plus exactly one of `__TRAIT` or `__FLAG`; the admin URL and key are shared with
+  `fluxer`. Both Fluxer adapters share `adapters/fluxer_admin.py`.
 - **Identity allowlists.** Every identity passes an allowlist before any command or file line is built from it:
   Minecraft Java/Bedrock name patterns and the Floodgate prefix set, and a canonical SteamID64 (`adapters/steam.py`)
   for Palworld, Valheim and Source. An unsafe value is `bad_identity`. Never widen these without a live check.
@@ -109,3 +120,8 @@ name patterns, the partly banned check (D5)) as pending. Abiotic Factor is manua
 204 check for the subuser's console route was recorded on 2026-11-18. Until a service's check is recorded, that
 adapter's framing and parsing are unconfirmed. Writing a file through Pterodactyl needs `file.create`, not
 `file.update`.
+
+The `fluxer_trait` live checks (the traits PUT keeps the `sso*` traits; a flags PATCH does not end sessions; an
+undeclared trait is matched by a limit rule; what STAFF does; the ACL names) are listed with `Result:` placeholders in
+`docs/service-notes.md`, and none is recorded yet. Its rollout order says which checks must be recorded before a trait
+or flag service is enabled.
