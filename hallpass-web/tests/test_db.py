@@ -442,7 +442,6 @@ async def test_oidc_session_migration_adds_the_token_table_and_keeps_rows_on_a_v
     database = Database.open(path)
     try:
         assert await database.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == dbmod.LATEST_VERSION
-        assert dbmod.LATEST_VERSION == 11
         columns = await database.run(lambda c: [row[1] for row in c.execute("PRAGMA table_info(oidc_session)")])
         assert columns == ["handle", "id_token", "created_at"]
         strict = await database.run(lambda c: c.execute(
@@ -452,6 +451,84 @@ async def test_oidc_session_migration_adds_the_token_table_and_keeps_rows_on_a_v
         assert kept == [(1,)]
     finally:
         database.close()
+
+
+# Trait service kind (migration 0012) ----------------------------------------------------------------
+
+def _add_service_references(path: Path) -> None:
+    """Two services and one row in each table that refers to service(id), on a v11 database."""
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        c.execute("INSERT INTO person (id, ref, display_name, account_type, created_at) "
+                  "VALUES (1, 'ref-1', 'P', 'adult', '2026-11-13T00:00:00Z')")
+        c.execute("INSERT INTO service (id, slug, name, kind, adapter, auto_suspendable, url, retired, created_at) "
+                  "VALUES (1, 'minecraft', 'Minecraft', 'game', 'minecraft', 1, NULL, 0, '2026-11-13T00:00:00Z')")
+        c.execute("INSERT INTO service (id, slug, name, kind, adapter, auto_suspendable, url, retired, created_at) "
+                  "VALUES (2, 'console', 'Console', 'oidc', 'manual', 0, 'https://hallpass.invalid', 0, "
+                  "'2026-11-13T00:00:01Z')")
+        c.execute("INSERT INTO entitlement (service_id, subject_kind, subject, effect) VALUES (1, 'type', 'adult', 'grant')")
+        c.execute("INSERT INTO token (service_id, person_id, kind, label, value, hash, created_at) "
+                  "VALUES (1, NULL, 'api_key', 'k', 'secret', NULL, '2026-11-13T00:00:00Z')")
+        c.execute("INSERT INTO hold (person_id, service_id, kind, placed_by, placed_at, reason) "
+                  "VALUES (1, 2, 'admin', NULL, '2026-11-13T00:00:00Z', 'why')")
+        c.execute("INSERT INTO desired_state (person_id, service_id, desired, generation, changed_at) "
+                  "VALUES (1, 1, 'allowed', 3, '2026-11-13T00:00:00Z')")
+        c.commit()
+
+
+async def test_trait_kind_migration_keeps_every_service_and_every_reference_on_a_v11_database(tmp_path: Path) -> None:
+    path = tmp_path / "hallpass.db"
+    _make_db_at(path, 11)
+    _add_service_references(path)
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        services_before = c.execute("SELECT * FROM service ORDER BY id").fetchall()
+
+    database = Database.open(path)
+    try:
+        assert await database.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 12
+        assert dbmod.LATEST_VERSION == 12
+        services_after = await database.run(lambda c: c.execute("SELECT * FROM service ORDER BY id").fetchall())
+        assert services_after == services_before
+        assert await database.run(lambda c: c.execute("SELECT service_id, subject FROM entitlement").fetchall()) == [
+            (1, "adult")]
+        assert await database.run(lambda c: c.execute("SELECT service_id, value FROM token").fetchall()) == [
+            (1, "secret")]
+        assert await database.run(lambda c: c.execute("SELECT service_id, kind FROM hold").fetchall()) == [
+            (2, "admin")]
+        assert await database.run(lambda c: c.execute(
+            "SELECT service_id, desired, generation FROM desired_state").fetchall()) == [(1, "allowed", 3)]
+        assert await database.run(lambda c: c.execute("PRAGMA foreign_key_check").fetchall()) == []
+    finally:
+        database.close()
+
+
+async def test_trait_kind_is_accepted_and_a_bogus_kind_is_refused_after_the_migration(tmp_path: Path) -> None:
+    path = tmp_path / "hallpass.db"
+    _make_db_at(path, 11)
+    Database.open(path).close()
+
+    with contextlib.closing(sqlite3.connect(path)) as c:
+        c.execute("INSERT INTO service (slug, name, kind, adapter, auto_suspendable, url, retired, created_at) "
+                  "VALUES ('subadmin', 'Sub-admin', 'trait', 'fluxer_trait', 1, NULL, 0, '2026-11-13T00:00:00Z')")
+        c.commit()
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("INSERT INTO service (slug, name, kind, adapter, auto_suspendable, url, retired, created_at) "
+                      "VALUES ('bogus', 'Bogus', 'bogus', 'manual', 0, NULL, 0, '2026-11-13T00:00:00Z')")
+
+
+async def test_deleting_a_service_still_cascades_after_the_trait_migration(tmp_path: Path) -> None:
+    path = tmp_path / "hallpass.db"
+    _make_db_at(path, 11)
+    _add_service_references(path)
+
+    database = Database.open(path)
+    try:
+        await database.run(lambda c: c.execute("DELETE FROM service WHERE id = 1"))
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM entitlement").fetchone()[0]) == 0
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM token").fetchone()[0]) == 0
+        assert await database.run(lambda c: c.execute("SELECT count(*) FROM desired_state").fetchone()[0]) == 0
+    finally:
+        database.close()
+
 
 # Quarantine -----------------------------------------------------------------------------------------
 

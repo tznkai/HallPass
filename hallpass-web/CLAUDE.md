@@ -47,7 +47,9 @@ environment, 3 database refused (quarantined or unreadable), 4 a listener failed
 too), 1 any other uncaught error. A second stop signal forces both listeners to exit.
 
 Migrations are `src/hallpass/migrations/NNNN_*.sql`, applied by `PRAGMA user_version`. Versions must be contiguous
-from 1 (startup raises otherwise); add a new file, never edit a shipped one. The set currently runs 0001 to 0011.
+from 1 (startup raises otherwise); add a new file, never edit a shipped one. The set currently runs 0001 to 0012.
+The runner turns foreign keys off around each migration and checks them before commit, so a table rebuild keeps the
+rows that reference it.
 
 ## Monitor API contract
 

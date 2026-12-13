@@ -146,6 +146,10 @@ Schema version 10 adds the tables that sign-out and back-channel logout use. An 
 Schema version 11 adds `oidc_session`, which keeps each sign-in's ID token on the server, so the session cookie holds
 only a handle to it. An upgrade from version 10 keeps every row. Sessions started before schema 10 hold no start time,
 so the Console ends each of them once; everyone signs in again.
+Schema version 12 adds the `trait` service kind, for a Fluxer trait or flag that HallMonitor's `fluxer_trait` adapter
+manages. The upgrade rebuilds the service table and keeps every service, with its id, and every row that refers to one:
+entitlements, tokens, holds, manual suspensions, desired state and reports. As with every upgrade, the Console first
+writes a backup of the database beside it, named with `.pre-v12` added to the database's file name.
 
 Before you retire a game service or remove an identity, lift its holds first, and clean up the game server
 by hand if it needs it. HallMonitor stops managing that service and person pair and leaves its last applied
