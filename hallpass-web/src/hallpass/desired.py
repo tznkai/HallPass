@@ -21,9 +21,9 @@ from hallpass import access, registry, services, text
 from hallpass.registry import Person, _iso
 from hallpass.services import Service
 
-MONITORED_KINDS = ("oidc", "game")
+MONITORED_KINDS = ("oidc", "game", "trait")
 # Services on these adapters find their accounts by the person's IdP subject, so every bound person is a subject.
-SSO_SUBJECT_ADAPTERS = ("fluxer",)
+SSO_SUBJECT_ADAPTERS = ("fluxer", "fluxer_trait")
 SSO_SUBJECT_KIND = "sso_subject"
 
 

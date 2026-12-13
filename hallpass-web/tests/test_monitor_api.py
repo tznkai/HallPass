@@ -163,6 +163,23 @@ async def test_desired_lists_each_monitored_service_with_its_subjects(env: Env) 
     ]
 
 
+async def test_desired_sends_a_trait_service_with_each_bound_persons_sso_subject(env: Env) -> None:
+    ann, bo, _ = await seeded(env)
+    await service(env, "subadmin", kind="trait", adapter="fluxer_trait")
+
+    response = await env.monitor_client.get(DESIRED_PATH, headers=authorized())
+
+    assert response.status_code == 200
+    by_slug = {entry["slug"]: entry for entry in response.json()["services"]}
+    assert by_slug["subadmin"]["adapter"] == "fluxer_trait"
+    assert by_slug["subadmin"]["subjects"] == [
+        {"ref": ann.ref, "identities": [{"kind": "sso_subject", "value": UUID_A}], "desired": "allowed",
+         "generation": 1},
+        {"ref": bo.ref, "identities": [{"kind": "sso_subject", "value": UUID_B}], "desired": "allowed",
+         "generation": 1},
+    ]
+
+
 async def test_each_desired_request_records_the_contact_time(env: Env) -> None:
     await seeded(env)
 

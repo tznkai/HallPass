@@ -98,6 +98,23 @@ async def test_an_entitled_game_person_without_an_identity_sees_no_game_identity
     assert text.NO_GAME_IDENTITY in page
 
 
+# AC5.8: an entitled trait service is listed by name, with no missing-identity warning ----------------------------
+
+async def test_an_entitled_trait_service_is_listed_by_name_with_no_missing_identity_warning(env: Env):
+    await publish_terms(env)
+    person, browser = await signed_in_person(env, account_type="adult")
+    subadmin = await env.db.run(lambda c: services.create_service(
+        c, slug="subadmin", name="Sub-admin", kind="trait", adapter="fluxer_trait", auto_suspendable=True,
+        url=None, actor_id=person.id, now=NOW))
+    await grant(env, subadmin, "type", "adult", person)
+
+    page = (await browser.get("/")).text
+
+    assert "Sub-admin" in page
+    assert page.count(text.STATUS_ALLOWED) == 1
+    assert text.NO_GAME_IDENTITY not in page
+
+
 # AC8.4: generating a feed URL ------------------------------------------------------------------------------------
 
 async def test_a_generated_feed_url_is_shown_once_and_never_again(env: Env):

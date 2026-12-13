@@ -583,3 +583,221 @@ async def test_pauses_are_empty_on_a_retired_service_and_never_listed_for_an_unm
     _, after = await db.run(lambda c: desired.refresh_with_pauses(c, LATER))
 
     assert after == {}
+
+
+# Trait services (fluxer_trait): every bound person is a subject, and the access rule decides ----------------------
+
+TRAIT_SLUG = "subadmin"
+
+
+async def make_trait(db: Database, admin: Person, *, subject: str = "adult") -> Service:
+    return await make_service(db, admin, slug=TRAIT_SLUG, kind="trait", adapter="fluxer_trait", subject=subject,
+                              auto_suspendable=True)
+
+
+async def make_bound_adult(db: Database, admin: Person, *, name: str, uuid: str, pk: int) -> Person:
+    person = await make_person(db, admin, name=name)
+    await db.run(lambda c: registry.bind_identity(c, person.id, uuid=uuid, authentik_pk=pk, username=name.lower()))
+    return person
+
+
+async def make_active_child(db: Database, admin: Person, *, name: str, parents: int) -> tuple[Person, list[Person]]:
+    """A child, bound to Authentik so the first grant makes it active, with `parents` linked parents who have accepted
+    the current terms. The first parent grants."""
+    def change(conn) -> tuple[Person, list[Person]]:
+        version = terms.current(conn) or terms.publish(conn, tos_text="Terms.", privacy_text="Privacy.",
+                                                       blocking=True, actor_id=admin.id, now=NOW)
+        child = registry.create_person(conn, display_name=name, account_type="child", now=NOW)
+        registry.bind_identity(conn, child.id, uuid=CHILD_SUBJECT, authentik_pk=50, username=name.lower())
+        found = []
+        for number in range(parents):
+            parent = registry.create_person(conn, display_name=f"{name} parent {number}", account_type="parent",
+                                            now=NOW)
+            grants.accept_terms(conn, parent.id, version.id, NOW)
+            registry.link_parent(conn, child.id, parent.id, NOW)
+            found.append(parent)
+        grants.grant(conn, child_id=child.id, parent_id=found[0].id, now=NOW)
+        return registry.get_person(conn, child.id), found
+
+    return await db.run(change)
+
+
+CHILD_SUBJECT = "00000000-0000-4000-8000-0000000000c1"
+
+
+def row_for(rows: list[desired.DesiredRow], slug: str, person: Person) -> desired.DesiredRow:
+    matches = [row for row in rows if row.service.slug == slug and row.person.id == person.id]
+    assert len(matches) == 1
+    return matches[0]
+
+
+async def reasons_for(db: Database, person: Person, service: Service) -> tuple[str, ...]:
+    return await db.run(lambda c: access.evaluate(c, registry.get_person(c, person.id), service).reasons)
+
+
+# AC5.4 -----------------------------------------------------------------------------------------------------------
+
+async def test_every_bound_person_is_a_trait_subject_with_an_sso_subject_and_an_unbound_one_is_not(
+        db: Database, admin: Person) -> None:
+    await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    bo = await make_bound_adult(db, admin, name="Bo", uuid=OTHER_SUBJECT, pk=2)
+    cy = await make_person(db, admin, name="Cy")
+
+    rows = await refresh(db)
+
+    trait_rows = {row.person.id: row.identities for row in rows if row.service.slug == TRAIT_SLUG}
+    assert trait_rows == {ann.id: (("sso_subject", SSO_SUBJECT),), bo.id: (("sso_subject", OTHER_SUBJECT),)}
+    assert cy.id not in trait_rows
+
+
+async def test_a_trait_subject_with_a_fluxer_user_id_row_carries_it_after_the_sso_subject(db: Database,
+                                                                                         admin: Person) -> None:
+    await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    await add_identity(db, ann, TRAIT_SLUG, "fluxer_user_id", "1001")
+
+    rows = await refresh(db)
+
+    assert [row.identities for row in rows if row.service.slug == TRAIT_SLUG] == [
+        (("sso_subject", SSO_SUBJECT), ("fluxer_user_id", "1001"))]
+
+
+# AC5.5 and AC5.6: each cause of suspension on its own --------------------------------------------------------------
+
+async def test_an_entitled_active_person_who_accepted_the_terms_and_is_not_held_is_allowed(db: Database,
+                                                                                           admin: Person) -> None:
+    await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+
+    rows = await refresh(db)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "allowed"
+
+
+async def test_a_person_level_deny_on_a_trait_service_suspends(db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    await db.run(lambda c: services.add_entitlement(c, trait.id, "person", str(ann.id), "deny", actor_id=admin.id,
+                                                    now=NOW))
+
+    rows = await refresh(db)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+    assert "not_entitled" in await reasons_for(db, ann, trait)
+
+
+async def test_an_admin_hold_on_a_trait_service_suspends(db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    await hold_on(db, admin, ann, trait, LATER)
+
+    rows = await refresh(db, LATER)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+    assert "held" in await reasons_for(db, ann, trait)
+
+
+async def test_a_parent_hold_on_a_trait_service_suspends_the_child(db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin, subject="child")
+    child, (parent, *_) = await make_active_child(db, admin, name="Kit", parents=1)
+    await db.run(lambda c: holds.place(c, actor=holds.Actor("parent", parent.id), target_id=child.id,
+                                       service_ids=[trait.id], now=LATER, window=timedelta(hours=24),
+                                       admin_email=None))
+
+    rows = await refresh(db, LATER)
+
+    assert row_for(rows, TRAIT_SLUG, child).desired == "suspended"
+    assert "held" in await reasons_for(db, child, trait)
+
+
+async def test_a_lockdown_on_a_trait_service_suspends_the_child(db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin, subject="child")
+    child, (ann, ben) = await make_active_child(db, admin, name="Kit", parents=2)
+
+    def parent_step(actor: Person, kind: str, at: datetime) -> None:
+        def change(conn) -> None:
+            action = holds.place if kind == "place" else holds.lift
+            action(conn, actor=holds.Actor("parent", actor.id), target_id=child.id, service_ids=[trait.id], now=at,
+                   window=timedelta(hours=24), admin_email=None)
+        return change
+
+    await db.run(parent_step(ann, "place", NOW - timedelta(hours=2)))
+    await db.run(parent_step(ben, "lift", NOW - timedelta(hours=1)))
+    outcome = await db.run(lambda c: holds.place(c, actor=holds.Actor("parent", ann.id), target_id=child.id,
+                                                 service_ids=[trait.id], now=NOW, window=timedelta(hours=24),
+                                                 admin_email=None))
+    assert outcome.lockdown_review_id is not None
+
+    rows = await refresh(db)
+
+    assert row_for(rows, TRAIT_SLUG, child).desired == "suspended"
+    assert "held" in await reasons_for(db, child, trait)
+
+
+async def test_a_person_not_entitled_to_a_trait_service_is_suspended(db: Database, admin: Person) -> None:
+    await make_trait(db, admin, subject="parent")
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+
+    rows = await refresh(db)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+
+
+async def test_a_locked_person_is_suspended_on_a_trait_service(db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    await db.run(lambda c: registry.set_locked(c, ann.id, True))
+
+    rows = await refresh(db)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+    assert "not_active" in await reasons_for(db, ann, trait)
+
+
+async def test_a_person_who_has_not_accepted_the_current_terms_is_suspended_on_a_trait_service(
+        db: Database, admin: Person) -> None:
+    trait = await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    await db.run(lambda c: terms.publish(c, tos_text="New terms.", privacy_text="Privacy.", blocking=True,
+                                         actor_id=admin.id, now=LATER))
+
+    rows = await refresh(db, LATER)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+    assert "terms" in await reasons_for(db, ann, trait)
+
+
+# AC5.7: a hold or deny on one of the two services leaves the other alone -------------------------------------------
+
+async def make_fluxer_and_trait(db: Database, admin: Person) -> tuple[Service, Service, Person]:
+    fluxer = await make_service(db, admin, slug="fluxer", kind="oidc", adapter="fluxer", subject="adult")
+    trait = await make_trait(db, admin)
+    ann = await make_bound_adult(db, admin, name="Ann", uuid=SSO_SUBJECT, pk=1)
+    return fluxer, trait, ann
+
+
+async def test_a_deny_and_a_hold_on_the_main_fluxer_service_leave_the_trait_service_allowed(db: Database,
+                                                                                            admin: Person) -> None:
+    fluxer, trait, ann = await make_fluxer_and_trait(db, admin)
+    await db.run(lambda c: services.add_entitlement(c, fluxer.id, "person", str(ann.id), "deny", actor_id=admin.id,
+                                                    now=NOW))
+    await hold_on(db, admin, ann, fluxer, LATER)
+
+    rows = await refresh(db, LATER)
+
+    assert row_for(rows, "fluxer", ann).desired == "suspended"
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "allowed"
+
+
+async def test_a_deny_and_a_hold_on_the_trait_service_leave_the_main_fluxer_service_allowed(db: Database,
+                                                                                            admin: Person) -> None:
+    fluxer, trait, ann = await make_fluxer_and_trait(db, admin)
+    await db.run(lambda c: services.add_entitlement(c, trait.id, "person", str(ann.id), "deny", actor_id=admin.id,
+                                                    now=NOW))
+    await hold_on(db, admin, ann, trait, LATER)
+
+    rows = await refresh(db, LATER)
+
+    assert row_for(rows, TRAIT_SLUG, ann).desired == "suspended"
+    assert row_for(rows, "fluxer", ann).desired == "allowed"
