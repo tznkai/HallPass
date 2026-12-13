@@ -236,7 +236,9 @@ class Database:
                 self._conn.executescript(f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {version};")
                 violations = self._conn.execute("PRAGMA foreign_key_check").fetchall()
                 if violations:
-                    raise sqlite3.IntegrityError(f"migration {version} leaves {len(violations)} foreign key violations")
+                    raise sqlite3.IntegrityError(
+                        f"the database has {len(violations)} foreign key violations after migration {version}; "
+                        "PRAGMA foreign_key_check lists them")
                 self._conn.execute("COMMIT")
             except BaseException:
                 if self._conn.in_transaction:

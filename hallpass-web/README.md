@@ -149,7 +149,9 @@ so the Console ends each of them once; everyone signs in again.
 Schema version 12 adds the `trait` service kind, for a Fluxer trait or flag that HallMonitor's `fluxer_trait` adapter
 manages. The upgrade rebuilds the service table and keeps every service, with its id, and every row that refers to one:
 entitlements, tokens, holds, manual suspensions, desired state and reports. As with every upgrade, the Console first
-writes a backup of the database beside it, named with `.pre-v12` added to the database's file name.
+writes a backup of the database beside it, named with `.pre-v12` added to the database's file name. An upgrade refuses
+if the database already holds rows that refer to missing records, leaves the database unchanged with its backup, and
+`PRAGMA foreign_key_check` lists them.
 
 Before you retire a game service or remove an identity, lift its holds first, and clean up the game server
 by hand if it needs it. HallMonitor stops managing that service and person pair and leaves its last applied
