@@ -54,7 +54,7 @@ class FakeFluxerAdminState:
     malformed_next: set[str] = field(default_factory=set)                     # route names whose next 200 is not JSON
     keep_sessions: bool = False                                               # DELETE answers 200 but ends nothing
     writes: list[tuple[str, str, Any, str | None]] = field(default_factory=list)  # every non-GET: (method, path, body, audit)
-    ignore_writes: bool = False                                               # a traits PUT answers 200, changes nothing
+    ignore_writes: bool = False                                               # a traits PUT or flags PATCH answers 200, changes nothing
     enforcement_owned: set[str] = field(default_factory=set)                  # user ids whose flag removals answer 409
     refuse_flags_for: set[str] = field(default_factory=set)                   # user ids whose next flags PATCH answers 400
 

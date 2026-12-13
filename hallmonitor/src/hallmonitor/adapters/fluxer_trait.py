@@ -114,7 +114,7 @@ def _refusal_code(response: httpx.Response) -> str | None:
     errors = body.get("errors")
     if isinstance(errors, list):
         codes += [entry.get("code") for entry in errors if isinstance(entry, dict)]
-    return next((code for code in codes if code in REFUSAL_CODES), None)
+    return next((code for code in codes if isinstance(code, str) and code in REFUSAL_CODES), None)
 
 
 class FluxerTraitAdapter:

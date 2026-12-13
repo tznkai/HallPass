@@ -302,6 +302,7 @@ async def test_a_write_the_server_does_not_apply_is_not_applied(env: Env,
     assert reports["r1"]["detail"] == "not_applied"
     assert len(_records(caplog, "not_applied")) == 1
     assert _records(caplog, "not_applied")[0].levelno == logging.WARNING
+    assert getattr(_records(caplog, "not_applied")[0], FIELDS_ATTR)["outcome"] == "trait_disagrees"
 
 
 # Guards: the account must carry a usable trait list ------------------------------------------------
@@ -863,6 +864,35 @@ async def test_a_rate_limited_flag_observe_reports_every_subject_as_rate_limited
     assert flag_env.state.writes == []
 
 
+# Flag mode: the DISABLED refusal and the read-again return, both as the flag adapter runs them ------
+
+@pytest.mark.parametrize("staff", [True, False])
+@pytest.mark.parametrize("desired", ["allowed", "suspended"])
+async def test_flag_apply_refuses_a_disabled_account_for_either_desired_state(flag_env: Env, desired: str,
+                                                                              staff: bool) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED | (STAFF if staff else 0))
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+    external_ban(flag_env.state, "1001")
+
+    result = await flag_env.adapter.apply(SSO_SUBJECT, desired)
+
+    assert result == Observed("banned_external")
+    assert _patches(flag_env.state) == []
+    assert flag_env.state.writes == []
+
+
+@pytest.mark.parametrize(("desired", "staff"), [("allowed", True), ("suspended", False)])
+async def test_flag_apply_writes_nothing_when_the_staff_bit_already_matches(flag_env: Env, desired: str,
+                                                                            staff: bool) -> None:
+    add_user(flag_env.state, "1001", flags=HAS_SESSION_STARTED | (STAFF if staff else 0))
+    link_sso(flag_env.state, PROVIDER, SUBJECT, "1001")
+
+    result = await flag_env.adapter.apply(SSO_SUBJECT, desired)
+
+    assert result == Observed(desired)
+    assert flag_env.state.writes == []
+
+
 # AC2.5 (refusal detection): any other answer to a flag write is an http error, never a refusal ----
 
 def _answering(state: FakeFluxerAdminState, status: int, content: bytes) -> httpx.MockTransport:
@@ -883,6 +913,9 @@ def _answering(state: FakeFluxerAdminState, status: int, content: bytes) -> http
     (409, b'{"code": "SOMETHING_ELSE"}'),
     (400, b"<html>not json</html>"),
     (400, b"[1, 2]"),
+    (409, b'{"code": ["x"]}'),
+    (400, b'{"code": "INVALID_FORM_BODY", "errors": [{"path": "add_flags", "code": ["x"]}]}'),
+    (422, b'{"code": "ENFORCEMENT_DECISION_OWNS_STATE"}'),
 ])
 async def test_a_flag_answer_that_is_not_a_refusal_is_an_http_error(env: Env, caplog: pytest.LogCaptureFixture,
                                                                     status: int, content: bytes) -> None:
