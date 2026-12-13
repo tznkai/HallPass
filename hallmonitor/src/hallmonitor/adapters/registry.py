@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hallmonitor.adapters import fluxer, manual, minecraft, palworld, source_panel, source_rcon, valheim
+from hallmonitor.adapters import fluxer, fluxer_trait, manual, minecraft, palworld, source_panel, source_rcon, valheim
 from hallmonitor.adapters.base import Adapter
 from hallmonitor.adapters.context import AdapterContext
 
@@ -23,6 +23,7 @@ class AdapterPlugin:
 ADAPTERS: dict[str, AdapterPlugin] = {
     "manual": AdapterPlugin(manual.create),
     "fluxer": AdapterPlugin(fluxer.create),
+    "fluxer_trait": AdapterPlugin(fluxer_trait.create),
     "minecraft": AdapterPlugin(minecraft.create),
     "palworld": AdapterPlugin(palworld.create),
     "valheim": AdapterPlugin(valheim.create),

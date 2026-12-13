@@ -19,7 +19,7 @@ as the code they cite.
 
 - `src/hallmonitor/reconcile.py:80` `if observed.state in NEVER_APPLIED` — the branch that never applies: an observation of `unsupported`, `banned_external` or `error` is reported as it is, so a ban that HallMonitor did not place is never lifted
 - `src/hallmonitor/reconcile.py:83` `result = await adapter.apply(subject, subject.desired)` — the only apply call in a cycle, reached only when the observation differs from the desired value
-- `src/hallmonitor/reconcile.py:105` `if blocked is not None and _needs_apply(one, subject):` — after an apply fails with a service-wide reason (`auth`, `timeout` or `unreachable`), the service's remaining applies are reported with that reason and never called
+- `src/hallmonitor/reconcile.py:105` `if blocked is not None and _needs_apply(one, subject):` — after an apply fails with a service-wide reason (`auth`, `rate_limited`, `timeout` or `unreachable`), the service's remaining applies are reported with that reason and never called
 - `src/hallmonitor/adapters/fluxer.py:81` `if error.reason in SERVICE_WIDE_REASONS` — the per-subject containment in Fluxer's observe: an account's `http` or `unexpected` failure is that subject's error, and only `auth` or `unreachable` fail every Fluxer subject
 
 ## Fluxer never bans
@@ -28,10 +28,19 @@ as the code they cite.
 - `src/hallmonitor/adapters/fluxer.py:91` `response = await self._admin.send("DELETE"` — the adapter's only mutating call: it ends the person's sessions, and no ban, enforcement or flags route is ever reached
 - `src/hallmonitor/adapters/fluxer_admin.py:97` `headers[AUDIT_HEADER] = AUDIT_REASON` — the shared request helper sets the audit-log reason only when a write asks for it, and every Fluxer write goes through this one request path
 
+## Fluxer trait writes
+
+- `src/hallmonitor/adapters/fluxer_trait.py:67` `if name in SERVER_MANAGED_TRAITS or name.startswith(SERVER_MANAGED_PREFIXES):` — a server-managed trait (`sso`, `passkey`, `premium`, a prefix such as `sso_identity:`) is refused as configuration, so the adapter never writes one
+- `src/hallmonitor/adapters/fluxer_trait.py:43` `FLAG_BITS = {` — the flag allowlist: only STAFF, PARTNER and BUG_HUNTER may be managed; every other flag is a configuration error
+- `src/hallmonitor/adapters/fluxer_trait.py:148` `response = await self._admin.send("PUT"` — the only trait write: the account's current list plus or minus the one trait, sent with the audit reason
+- `src/hallmonitor/adapters/fluxer_trait.py:168` `if self._present(written) != want:` — write-then-verify: the trait is checked on the account the PUT returns, and a disagreement is `not_applied`
+
+The trait list is never logged, stored or reported: it can carry SSO identifiers, so it is held only to compute the check and the write. `fluxer` and `fluxer_trait` share `fluxer_admin.py`, so a change to the shared request path affects both.
+
 ## Adapter registry
 
 - `src/hallmonitor/adapters/registry.py:23` `ADAPTERS: dict[str, AdapterPlugin] = {` — the one map from adapter name to plugin; an adapter name that is not in this map builds no adapter
-- `src/hallmonitor/adapters/registry.py:34` `def build_adapter(name: str, ctx: AdapterContext)` — the single entry point; a plugin that returns None leaves its service without an adapter, so every subject of that service is reported as `no_adapter`
+- `src/hallmonitor/adapters/registry.py:35` `def build_adapter(name: str, ctx: AdapterContext)` — the single entry point; a plugin that returns None leaves its service without an adapter, so every subject of that service is reported as `no_adapter`
 
 ## RCON framing
 

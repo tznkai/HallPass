@@ -39,6 +39,7 @@ TOPICS = [
     "Project layout",
     "Reconcile decisions",
     "Fluxer never bans",
+    "Fluxer trait writes",
     "Adapter registry",
     "RCON framing",
     "Minecraft never pardons",
