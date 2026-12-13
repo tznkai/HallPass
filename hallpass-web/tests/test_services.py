@@ -246,9 +246,8 @@ async def test_an_update_cannot_untick_automatic_suspension_on_a_trait_service(d
     assert stored.auto_suspendable is True
 
 
-async def test_an_update_cannot_move_a_non_trait_service_onto_the_fluxer_trait_adapter(db: Database,
-                                                                                      admin_id: int,
-                                                                                      calendar: services.Service) -> None:
+async def test_an_update_cannot_move_a_non_trait_service_onto_the_fluxer_trait_adapter(
+        db: Database, admin_id: int, calendar: services.Service) -> None:
     with pytest.raises(services.ServiceRefused) as info:
         await db.run(lambda c: services.update_service(c, calendar.id, name="Calendar", adapter="fluxer_trait",
                                                       auto_suspendable=True, url=None, actor_id=admin_id, now=NOW))

@@ -515,7 +515,8 @@ def _add_service_references(path: Path) -> None:
         c.execute("INSERT INTO service (id, slug, name, kind, adapter, auto_suspendable, url, retired, created_at) "
                   "VALUES (2, 'console', 'Console', 'oidc', 'manual', 0, 'https://hallpass.invalid', 0, "
                   "'2026-11-13T00:00:01Z')")
-        c.execute("INSERT INTO entitlement (service_id, subject_kind, subject, effect) VALUES (1, 'type', 'adult', 'grant')")
+        c.execute("INSERT INTO entitlement (service_id, subject_kind, subject, effect) "
+                  "VALUES (1, 'type', 'adult', 'grant')")
         c.execute("INSERT INTO token (service_id, person_id, kind, label, value, hash, created_at) "
                   "VALUES (1, NULL, 'api_key', 'k', 'secret', NULL, '2026-11-13T00:00:00Z')")
         c.execute("INSERT INTO hold (person_id, service_id, kind, placed_by, placed_at, reason) "
